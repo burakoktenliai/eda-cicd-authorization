@@ -1,9 +1,11 @@
-"""Stateful HTTP/Webhook CI/CD Deployment Gate and Control-Plane Service (WP01).
+"""Stateful HTTP/Webhook CI/CD Deployment Gate and Control-Plane Service (WP01 / R6.1).
 
 Integrates:
   - Thread-safe concurrent request serialization (`threading.RLock`)
   - ACID crash-safe SQLite WAL persistence (`SQLiteStateStore`)
-  - Cryptographic Ed25519 DSSEv1 / in-toto v1 attestation ingestion (`DSSEAttestationVerifier`)
+  - Role-bound Ed25519 DSSEv1 / in-toto v1 attestation verification (`DSSEAttestationVerifier`)
+  - Dedicated single-use genesis bootstrap (`/v1/bootstrap/initialize`, permanently sealed)
+  - Strictly non-widening attestation ingestion (`/v1/attestations/ingest`)
   - Incremental affected-region state maintenance (`EDAv2Engine`)
   - Optional CNCF Open Policy Agent (`opa v1.0.0`) hybrid subgraph policy co-verifier
 """
@@ -19,13 +21,21 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from .attestation import AttestationVerificationError, DSSEAttestationVerifier
+from .attestation import (
+    AttestationRoleAuthorizationError,
+    AttestationVerificationError,
+    DSSEAttestationVerifier,
+    SignerRoleBinding,
+)
 from .baselines import OPARegoServerBaseline, serialize_policy
 from .engine import EDAv2Engine, EngineState
 from .model import (
     ArtifactScope,
+    BootstrapAlreadySealedError,
     CapabilitySpec,
+    CausalConflictError,
     EngineError,
+    GLOBAL_WILDCARD_SCOPE,
     InvalidCapabilityError,
     ObligationSpec,
     OutOfOrderEventError,
@@ -36,6 +46,16 @@ from .model import (
 )
 from .persistence import SQLiteStateStore
 
+
+# Canonical in-toto Predicate Type URIs
+PRED_ORG_ROOT = "https://eda.cicd/attestation/org-root/v1"
+PRED_BASE_IMAGE = "https://eda.cicd/attestation/base-image/v1"
+PRED_SLSA_PROVENANCE = "https://slsa.dev/provenance/v1"
+PRED_TEST_RESULT = "https://in-toto.io/attestation/test-result/v0.1"
+PRED_VULN_SCAN = "https://cosign.sigstore.dev/attestation/vuln/v1"
+PRED_REVIEW_APPROVAL = "https://eda.cicd/attestation/review-approval/v1"
+PRED_ROLLBACK_READINESS = "https://eda.cicd/attestation/rollback-readiness/v1"
+PRED_INCIDENT_BLOCKER = "https://eda.cicd/attestation/incident-blocker/v1"
 
 # Canonical Evidence IDs for the Reference CI/CD Delivery Policy
 EVIDENCE_CHANNELS: Dict[str, int] = {
@@ -53,6 +73,34 @@ EVIDENCE_CHANNELS: Dict[str, int] = {
     "critical_cve_advisory": 11,     # Negative blocker
 }
 
+CHANNEL_DEFAULT_PREDICATE: Dict[str, str] = {
+    "org_signing_root_ca": PRED_ORG_ROOT,
+    "base_container_image": PRED_BASE_IMAGE,
+    "slsa_build_provenance": PRED_SLSA_PROVENANCE,
+    "unit_test_attestation": PRED_TEST_RESULT,
+    "integration_test_attestation": PRED_TEST_RESULT,
+    "trivy_vuln_scan": PRED_VULN_SCAN,
+    "code_review_alice": PRED_REVIEW_APPROVAL,
+    "code_review_bob": PRED_REVIEW_APPROVAL,
+    "code_review_carol": PRED_REVIEW_APPROVAL,
+    "verified_rollback_bundle": PRED_ROLLBACK_READINESS,
+    "active_deployment_freeze": PRED_INCIDENT_BLOCKER,
+    "critical_cve_advisory": PRED_INCIDENT_BLOCKER,
+}
+
+# Channels that MUST NEVER accept wildcard commit_sha or wildcard artifact_digest
+ARTIFACT_BOUND_CHANNELS = frozenset(
+    {
+        EVIDENCE_CHANNELS["slsa_build_provenance"],
+        EVIDENCE_CHANNELS["unit_test_attestation"],
+        EVIDENCE_CHANNELS["integration_test_attestation"],
+        EVIDENCE_CHANNELS["trivy_vuln_scan"],
+        EVIDENCE_CHANNELS["code_review_alice"],
+        EVIDENCE_CHANNELS["code_review_bob"],
+        EVIDENCE_CHANNELS["code_review_carol"],
+    }
+)
+
 CAPABILITY_NAMES: Tuple[str, ...] = (
     "observe_telemetry",
     "promote_staging",
@@ -61,6 +109,104 @@ CAPABILITY_NAMES: Tuple[str, ...] = (
 )
 
 CAPABILITY_INDEX: Dict[str, int] = {name: i for i, name in enumerate(CAPABILITY_NAMES)}
+
+
+def build_reference_role_bindings(
+    *,
+    org_ca_key: Tuple[str, Ed25519PublicKey],
+    builder_key: Tuple[str, Ed25519PublicKey],
+    scanner_key: Tuple[str, Ed25519PublicKey],
+    reviewer_keys: Mapping[str, Tuple[str, Ed25519PublicKey]],
+    incident_commander_key: Tuple[str, Ed25519PublicKey],
+    pipeline_id: str,
+    environment: str = "production",
+) -> Dict[str, SignerRoleBinding]:
+    """Build least-privilege SignerRoleBindings enforcing producer and reviewer separation of duties.
+
+    Guarantees:
+      - Each reviewer (`alice`, `bob`, `carol`) has a distinct key authorized ONLY for their
+        individual review channel (`code_review_alice`, `code_review_bob`, `code_review_carol`)
+        on concrete non-wildcard commit/artifact digests.
+      - The vulnerability scanner key can only emit `trivy_vuln_scan` and `critical_cve_advisory`.
+      - The CI builder key can only emit build provenance and automated test attestations on
+        concrete artifact digests (plus pipeline-scoped base image / rollback readiness).
+      - Only `org_ca_key` can emit `org_signing_root_ca`, and only `incident_commander_key`
+        can activate `active_deployment_freeze`.
+    """
+    e = EVIDENCE_CHANNELS
+    pipe_env_scope = ArtifactScope(pipeline_id, environment, "*", "*")
+    bindings: Dict[str, SignerRoleBinding] = {}
+
+    ca_id, ca_pub = org_ca_key
+    bindings[ca_id] = SignerRoleBinding(
+        key_id=ca_id,
+        public_key=ca_pub,
+        allowed_evidence_ids=frozenset({e["org_signing_root_ca"], e["base_container_image"], e["verified_rollback_bundle"]}),
+        allowed_evidence_kinds=frozenset({"org_signing_root_ca", "base_container_image", "verified_rollback_bundle"}),
+        allowed_predicate_types=frozenset({PRED_ORG_ROOT, PRED_BASE_IMAGE, PRED_ROLLBACK_READINESS}),
+        max_scope=GLOBAL_WILDCARD_SCOPE,
+        allow_wildcard_digest=True,
+    )
+
+    b_id, b_pub = builder_key
+    bindings[b_id] = SignerRoleBinding(
+        key_id=b_id,
+        public_key=b_pub,
+        allowed_evidence_ids=frozenset(
+            {
+                e["slsa_build_provenance"],
+                e["unit_test_attestation"],
+                e["integration_test_attestation"],
+            }
+        ),
+        allowed_evidence_kinds=frozenset(
+            {
+                "slsa_build_provenance",
+                "unit_test_attestation",
+                "integration_test_attestation",
+            }
+        ),
+        allowed_predicate_types=frozenset({PRED_SLSA_PROVENANCE, PRED_TEST_RESULT}),
+        max_scope=pipe_env_scope,
+        allow_wildcard_digest=False,
+    )
+
+    s_id, s_pub = scanner_key
+    bindings[s_id] = SignerRoleBinding(
+        key_id=s_id,
+        public_key=s_pub,
+        allowed_evidence_ids=frozenset({e["trivy_vuln_scan"], e["critical_cve_advisory"]}),
+        allowed_evidence_kinds=frozenset({"trivy_vuln_scan", "critical_cve_advisory"}),
+        allowed_predicate_types=frozenset({PRED_VULN_SCAN, PRED_INCIDENT_BLOCKER}),
+        max_scope=pipe_env_scope,
+        allow_wildcard_digest=False,
+    )
+
+    for rev_short, (r_id, r_pub) in reviewer_keys.items():
+        ch_name = f"code_review_{rev_short}"
+        if ch_name not in e:
+            raise ValueError(f"Unknown reviewer role {rev_short!r}")
+        bindings[r_id] = SignerRoleBinding(
+            key_id=r_id,
+            public_key=r_pub,
+            allowed_evidence_ids=frozenset({e[ch_name]}),
+            allowed_evidence_kinds=frozenset({ch_name}),
+            allowed_predicate_types=frozenset({PRED_REVIEW_APPROVAL}),
+            max_scope=pipe_env_scope,
+            allow_wildcard_digest=False,
+        )
+
+    ic_id, ic_pub = incident_commander_key
+    bindings[ic_id] = SignerRoleBinding(
+        key_id=ic_id,
+        public_key=ic_pub,
+        allowed_evidence_ids=frozenset({e["active_deployment_freeze"]}),
+        allowed_evidence_kinds=frozenset({"active_deployment_freeze"}),
+        allowed_predicate_types=frozenset({PRED_INCIDENT_BLOCKER}),
+        max_scope=GLOBAL_WILDCARD_SCOPE,
+        allow_wildcard_digest=True,
+    )
+    return bindings
 
 
 def build_reference_cicd_policy() -> Tuple[Tuple[ObligationSpec, ...], Tuple[CapabilitySpec, ...]]:
@@ -152,7 +298,7 @@ class CICDControlPlaneService:
         *,
         db_path: str | Path,
         target_scope: ArtifactScope,
-        trusted_attestation_keys: Mapping[str, Ed25519PublicKey],
+        role_bindings: Mapping[str, SignerRoleBinding],
         approver_public_keys: Mapping[str, Ed25519PublicKey],
         dwell_ns: int = 5_000_000_000,
         opa_binary: Optional[str | Path] = None,
@@ -162,7 +308,9 @@ class CICDControlPlaneService:
         self._lock = threading.RLock()
         self._clock_fn = clock_fn
         self.store = SQLiteStateStore(db_path)
-        self.verifier = DSSEAttestationVerifier.from_mapping(trusted_attestation_keys)
+        self.verifier = DSSEAttestationVerifier.from_role_bindings(
+            role_bindings, canonical_channels=EVIDENCE_CHANNELS
+        )
 
         obs, caps = build_reference_cicd_policy()
         self.engine = EDAv2Engine(
@@ -184,6 +332,7 @@ class CICDControlPlaneService:
                 target_scope=target_scope,
                 initial_held=init_ids,
                 now_ns=now_ns,
+                bootstrap_sealed=False,
             )
 
         self.opa_sidecar: Optional[OPARegoServerBaseline] = None
@@ -210,12 +359,37 @@ class CICDControlPlaneService:
     def _now(self, override_ns: Optional[int]) -> int:
         return int(self._clock_fn() if override_ns is None else override_ns)
 
+    def _parse_approval_dict(self, approval_dict: dict) -> RestorationApproval:
+        cap_ids = []
+        for item in approval_dict["capabilities"]:
+            if isinstance(item, str):
+                if item not in CAPABILITY_INDEX:
+                    raise InvalidCapabilityError(f"Unknown capability name {item!r}")
+                cap_ids.append(CAPABILITY_INDEX[item])
+            else:
+                cap_ids.append(int(item))
+
+        return RestorationApproval(
+            approval_id=str(approval_dict["approval_id"]),
+            approver_id=str(approval_dict["approver_id"]),
+            capabilities=frozenset(cap_ids),
+            target_scope=ArtifactScope.from_dict(approval_dict["target_scope"]),
+            issued_at_ns=int(approval_dict["issued_at_ns"]),
+            expires_at_ns=int(approval_dict["expires_at_ns"]),
+            justification=str(approval_dict.get("justification", "")),
+            signature_hex=str(approval_dict.get("signature_hex", "")),
+        )
+
     def snapshot_dict(self, now_ns: Optional[int] = None) -> dict:
         with self._lock:
             ts = self._now(now_ns)
+            seq_before = self.state.seq
             self.engine.reap_expired(self.state, ts)
+            if self.opa_sidecar is not None and self.state.seq != seq_before:
+                self._sync_opa_full()
             return {
                 "seq": self.state.seq,
+                "bootstrap_sealed": self.state.bootstrap_sealed,
                 "target_scope": self.state.target_scope.to_dict(),
                 "active_evidence": sorted(self.state.active_set),
                 "supported_obligations": [
@@ -245,39 +419,60 @@ class CICDControlPlaneService:
         *,
         event_id: str,
         now_ns: Optional[int] = None,
-        grant_initial_if_bootstrap: bool = False,
     ) -> dict:
+        """Verify DSSEv1 signature + role binding and ingest evidence (strictly non-widening)."""
         with self._lock:
             ts = self._now(now_ns)
             rec = self.verifier.verify_and_extract(envelope)
+            if rec.evidence_id in ARTIFACT_BOUND_CHANNELS and (
+                rec.scope.commit_sha == "*" or rec.scope.artifact_digest == "*"
+            ):
+                raise AttestationRoleAuthorizationError(
+                    f"Channel {rec.kind!r} requires concrete commit_sha and artifact_digest"
+                )
             t0 = time.perf_counter_ns()
             receipt = self.engine.ingest_evidence(
                 self.state, [rec], now_ns=ts, event_id=event_id
             )
-            # Bootstrap helper only when explicitly requested during initial green pipeline setup
-            if grant_initial_if_bootstrap and not receipt.duplicate_ignored:
-                for c, is_el in enumerate(self.state.eligible):
-                    if is_el and c not in self.state.held:
-                        self.state.held.add(c)
-                        self.state.held_flags[c] = 1
-                self.store.save_full_checkpoint(
-                    target_scope=self.state.target_scope,
-                    seq=self.state.seq,
-                    last_ledger_hash=self.state.last_ledger_hash,
-                    records=self.state.records,
-                    latest_source_ts=self.state.latest_source_ts,
-                    held=self.state.held,
-                    eligible_since_ns=self.state.eligible_since_ns,
-                    processed_events=self.state.processed_events,
-                    consumed_approvals=self.state.consumed_approvals,
-                )
+            dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
             if self.opa_sidecar is not None:
                 self._sync_opa_full()
-            dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
             return {
                 "status": "ingested",
                 "evidence_id": rec.evidence_id,
                 "evidence_kind": rec.kind,
+                "engine_time_us": dt_us,
+                "receipt": receipt.to_dict(),
+                "state": self.snapshot_dict(ts),
+            }
+
+    def initialize_bootstrap(
+        self,
+        approval_dict: dict,
+        *,
+        event_id: str = "bootstrap_initialize",
+        now_ns: Optional[int] = None,
+    ) -> dict:
+        """Execute the single-use, cryptographically signed genesis bootstrap grant transaction."""
+        with self._lock:
+            ts = self._now(now_ns)
+            approval = self._parse_approval_dict(approval_dict)
+            t0 = time.perf_counter_ns()
+            receipt = self.engine.initialize_bootstrap(
+                self.state,
+                approval=approval,
+                now_ns=ts,
+                event_id=event_id,
+            )
+            dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
+            if self.opa_sidecar is not None:
+                self._sync_opa_full()
+            return {
+                "status": "bootstrapped_and_sealed",
+                "bootstrap_sealed": self.state.bootstrap_sealed,
+                "granted_capabilities": [
+                    CAPABILITY_NAMES[c] for c in receipt.granted_capabilities
+                ],
                 "engine_time_us": dt_us,
                 "receipt": receipt.to_dict(),
                 "state": self.snapshot_dict(ts),
@@ -293,6 +488,7 @@ class CICDControlPlaneService:
     ) -> dict:
         with self._lock:
             ts = self._now(now_ns)
+            seq_before = self.state.seq
             t0 = time.perf_counter_ns()
             receipt = self.engine.invalidate_evidence(
                 self.state,
@@ -301,14 +497,18 @@ class CICDControlPlaneService:
                 source_ts_ns=ts if source_ts_ns is None else source_ts_ns,
                 event_id=event_id,
             )
+            dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
             opa_co_verified = False
             if self.opa_sidecar is not None and not receipt.duplicate_ignored:
-                self.opa_sidecar.invalidate_and_evaluate_subgraph(
-                    evidence_ids, self.engine.rev_evidence, self.engine.rev_obligation
-                )
+                # If a pre-check TTL reap also occurred before revocation, sync full state first
+                if self.state.seq - seq_before > 1:
+                    self._sync_opa_full()
+                else:
+                    self.opa_sidecar.invalidate_and_evaluate_subgraph(
+                        evidence_ids, self.engine.rev_evidence, self.engine.rev_obligation
+                    )
                 assert self.opa_sidecar.held == self.state.held
                 opa_co_verified = True
-            dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
             return {
                 "status": "revoked",
                 "opa_sidecar_co_verified": opa_co_verified,
@@ -326,30 +526,12 @@ class CICDControlPlaneService:
     ) -> dict:
         with self._lock:
             ts = self._now(now_ns)
-            cap_ids = []
-            for item in approval_dict["capabilities"]:
-                if isinstance(item, str):
-                    if item not in CAPABILITY_INDEX:
-                        raise InvalidCapabilityError(f"Unknown capability name {item!r}")
-                    cap_ids.append(CAPABILITY_INDEX[item])
-                else:
-                    cap_ids.append(int(item))
-
-            approval = RestorationApproval(
-                approval_id=str(approval_dict["approval_id"]),
-                approver_id=str(approval_dict["approver_id"]),
-                capabilities=frozenset(cap_ids),
-                target_scope=ArtifactScope.from_dict(approval_dict["target_scope"]),
-                issued_at_ns=int(approval_dict["issued_at_ns"]),
-                expires_at_ns=int(approval_dict["expires_at_ns"]),
-                justification=str(approval_dict.get("justification", "")),
-                signature_hex=str(approval_dict.get("signature_hex", "")),
-            )
+            approval = self._parse_approval_dict(approval_dict)
             receipt = self.engine.explicit_restore(
                 self.state, approval, now_ns=ts, event_id=event_id
             )
             if self.opa_sidecar is not None:
-                self.opa_sidecar.held = set(self.state.held)
+                self._sync_opa_full()
             return {
                 "status": "restoration_evaluated",
                 "granted_capabilities": [
@@ -465,6 +647,7 @@ class CICDGateHTTPServer:
                         {
                             "ok": True,
                             "seq": snap["seq"],
+                            "bootstrap_sealed": snap["bootstrap_sealed"],
                             "last_ledger_hash": snap["last_ledger_hash"],
                             "opa_sidecar_active": snap["opa_sidecar_active"],
                         },
@@ -483,13 +666,22 @@ class CICDGateHTTPServer:
                     body = self._read_json()
                     now_ns = body.get("now_ns")
                     if self.path == "/v1/attestations/ingest":
+                        if "grant_initial_if_bootstrap" in body:
+                            raise ValueError(
+                                "grant_initial_if_bootstrap is forbidden on /v1/attestations/ingest; "
+                                "normal ingestion never grants authority. Use single-use /v1/bootstrap/initialize."
+                            )
                         out = svc.ingest_dsse_attestation(
                             body["envelope"],
                             event_id=str(body.get("event_id", "")),
                             now_ns=now_ns,
-                            grant_initial_if_bootstrap=bool(
-                                body.get("grant_initial_if_bootstrap", False)
-                            ),
+                        )
+                        self._send_json(HTTPStatus.OK, out)
+                    elif self.path == "/v1/bootstrap/initialize":
+                        out = svc.initialize_bootstrap(
+                            body["approval"],
+                            event_id=str(body.get("event_id", "bootstrap_initialize")),
+                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/evidence/revoke":
@@ -524,12 +716,23 @@ class CICDGateHTTPServer:
                         self._send_json(code, out)
                     else:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                except AttestationRoleAuthorizationError as exc:
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "AttestationRoleAuthorizationError", "detail": str(exc)},
+                    )
                 except AttestationVerificationError as exc:
                     self._send_json(
                         HTTPStatus.UNAUTHORIZED,
-                        {"error": "attestation_verification_failed", "detail": str(exc)},
+                        {"error": "AttestationVerificationError", "detail": str(exc)},
                     )
-                except (StaleApprovalError, ScopeMismatchError, OutOfOrderEventError) as exc:
+                except (
+                    StaleApprovalError,
+                    ScopeMismatchError,
+                    OutOfOrderEventError,
+                    CausalConflictError,
+                    BootstrapAlreadySealedError,
+                ) as exc:
                     self._send_json(
                         HTTPStatus.CONFLICT,
                         {"error": type(exc).__name__, "detail": str(exc)},

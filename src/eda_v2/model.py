@@ -38,6 +38,14 @@ class OutOfOrderEventError(EngineError):
     """Raised when an event is causally older than the latest state for an evidence ID."""
 
 
+class CausalConflictError(OutOfOrderEventError):
+    """Raised when an equal-timestamp event conflicts with a revocation tombstone or distinct record."""
+
+
+class BootstrapAlreadySealedError(EngineError):
+    """Raised when a single-use genesis bootstrap initialization is attempted after sealing."""
+
+
 @dataclass(frozen=True)
 class ArtifactScope:
     """Parameterized CI/CD target scope binding evidence, obligations, and approvals.

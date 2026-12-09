@@ -199,10 +199,10 @@ def draw_fig1_architecture(out_dir: Path) -> None:
     ax.text(
         50,
         1.4,
-        "Note: Mid-dwell evidence flicker resets T_elig[c] ← ⊥ and invalidates pre-flicker approvals (issued_at < T_elig).",
+        "Note: Unobserved TTL gaps & mid-dwell flickers reset T_elig[c] ← ⊥ (invalidating issued_at < T_elig); genesis bootstrap (T0) is one-time sealed.",
         ha="center",
         va="center",
-        fontsize=8.2,
+        fontsize=8.0,
         style="italic",
         color="#334155",
     )

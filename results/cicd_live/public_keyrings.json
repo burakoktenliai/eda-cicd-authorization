@@ -1,0 +1,154 @@
+{
+  "approver_public_keys": {
+    "release-commander": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALnHO9A12N494EeLTIYqgLTeYI1D4hGGpohdlvjsWJf8=\n-----END PUBLIC KEY-----\n"
+  },
+  "role_bindings": {
+    "github-actions-oidc-builder": {
+      "allow_wildcard_digest": false,
+      "allowed_evidence_ids": [
+        2,
+        3,
+        4
+      ],
+      "allowed_evidence_kinds": [
+        "integration_test_attestation",
+        "slsa_build_provenance",
+        "unit_test_attestation"
+      ],
+      "allowed_predicate_types": [
+        "https://in-toto.io/attestation/test-result/v0.1",
+        "https://slsa.dev/provenance/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "production",
+        "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfvcCO2Ru3dsXQA0AaSnS14K5Anar1S4SA4L/PzUZjv8=\n-----END PUBLIC KEY-----\n"
+    },
+    "incident-commander": {
+      "allow_wildcard_digest": true,
+      "allowed_evidence_ids": [
+        10
+      ],
+      "allowed_evidence_kinds": [
+        "active_deployment_freeze"
+      ],
+      "allowed_predicate_types": [
+        "https://eda.cicd/attestation/incident-blocker/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "*",
+        "pipeline_id": "*"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0ygk8E8IWIlr4HyZEYsfvYahMQ0hkAYFLBwc4qP4j5o=\n-----END PUBLIC KEY-----\n"
+    },
+    "org-root-ca": {
+      "allow_wildcard_digest": true,
+      "allowed_evidence_ids": [
+        0,
+        1,
+        9
+      ],
+      "allowed_evidence_kinds": [
+        "base_container_image",
+        "org_signing_root_ca",
+        "verified_rollback_bundle"
+      ],
+      "allowed_predicate_types": [
+        "https://eda.cicd/attestation/base-image/v1",
+        "https://eda.cicd/attestation/org-root/v1",
+        "https://eda.cicd/attestation/rollback-readiness/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "*",
+        "pipeline_id": "*"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ8oG8DJT8VL9qrgFEvnZX/bPN0O/ocrPXVT9T1xSBE=\n-----END PUBLIC KEY-----\n"
+    },
+    "reviewer-alice": {
+      "allow_wildcard_digest": false,
+      "allowed_evidence_ids": [
+        6
+      ],
+      "allowed_evidence_kinds": [
+        "code_review_alice"
+      ],
+      "allowed_predicate_types": [
+        "https://eda.cicd/attestation/review-approval/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "production",
+        "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgua2B38vkFCAYx02CmBbVmEjLuvQyIeis7Zk6LEZPY0=\n-----END PUBLIC KEY-----\n"
+    },
+    "reviewer-bob": {
+      "allow_wildcard_digest": false,
+      "allowed_evidence_ids": [
+        7
+      ],
+      "allowed_evidence_kinds": [
+        "code_review_bob"
+      ],
+      "allowed_predicate_types": [
+        "https://eda.cicd/attestation/review-approval/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "production",
+        "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAURivxZCp2YIvCGRA7PRiM8AnrExoE0l9jsf5TPpCUtk=\n-----END PUBLIC KEY-----\n"
+    },
+    "reviewer-carol": {
+      "allow_wildcard_digest": false,
+      "allowed_evidence_ids": [
+        8
+      ],
+      "allowed_evidence_kinds": [
+        "code_review_carol"
+      ],
+      "allowed_predicate_types": [
+        "https://eda.cicd/attestation/review-approval/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "production",
+        "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG+4E5qDgzHt85ku7CwvNj8VrgS64VCw8NOTbwh+Gudo=\n-----END PUBLIC KEY-----\n"
+    },
+    "trivy-security-scanner": {
+      "allow_wildcard_digest": false,
+      "allowed_evidence_ids": [
+        5,
+        11
+      ],
+      "allowed_evidence_kinds": [
+        "critical_cve_advisory",
+        "trivy_vuln_scan"
+      ],
+      "allowed_predicate_types": [
+        "https://cosign.sigstore.dev/attestation/vuln/v1",
+        "https://eda.cicd/attestation/incident-blocker/v1"
+      ],
+      "max_scope": {
+        "artifact_digest": "*",
+        "commit_sha": "*",
+        "environment": "production",
+        "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
+      },
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA34Ro0sl56IFmv+ec8HVV4eLgj7+U4f4iU4mfy4ygNR0=\n-----END PUBLIC KEY-----\n"
+    }
+  }
+}

@@ -37,13 +37,17 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "r5_baseline"))
 
 from eda_v2 import (  # noqa: E402
+    ArtifactScope,
     CapabilitySpec,
+    DSSEAttestationVerifier,
     EDAv2Engine,
     EvidenceRecord,
     GLOBAL_WILDCARD_SCOPE,
     ObligationSpec,
     RestorationApproval,
+    SignerRoleBinding,
     StaleApprovalError,
+    create_signed_dsse_statement,
 )
 from eda_v2.baselines import (  # noqa: E402
     CountingIVMBaseline,
@@ -53,6 +57,7 @@ from eda_v2.baselines import (  # noqa: E402
     serialize_policy,
 )
 from eda_v2.independent_oracle import IndependentSpecificationOracle  # noqa: E402
+from eda_v2.opa_resolver import resolve_opa_binary  # noqa: E402
 from eda_v2.workloads import (  # noqa: E402
     GeneratedWorkload,
     make_hierarchical_supply_chain_workload,
@@ -63,7 +68,7 @@ from eda_v2.workloads import (  # noqa: E402
 import evidence_auth_engine as r5_mod  # noqa: E402
 
 SEED = 20261209
-OPA_BIN = ROOT / "bin" / "opa"
+OPA_BIN = resolve_opa_binary(ROOT, auto_download=True) or (ROOT / "bin" / "opa")
 SEC = 1_000_000_000
 
 
@@ -690,32 +695,64 @@ def run_exp4_push_vs_pull_bursts() -> List[dict]:
 # Experiment 5: Practical CI/CD Operational Value (Crypto Re-Verification & Blast Radius)
 # =============================================================================
 def run_exp5_practical_cicd_value() -> dict:
-    print("[Exp 5] Measuring real Ed25519 DSSE attestation verification & operational savings...")
+    print("[Exp 5] Measuring full role-bound DSSEv1 verification & modeled operational cost budgets...")
     priv = Ed25519PrivateKey.generate()
     pub = priv.public_key()
-    sample_statement = json.dumps(
-        {
-            "_type": "https://in-toto.io/Statement/v1",
-            "subject": [{"name": "ghcr.io/org/svc", "digest": {"sha256": "a" * 64}}],
-            "predicateType": "https://slsa.dev/provenance/v1",
-            "predicate": {"buildType": "https://actions.github.io/buildtypes/workflow/v1"},
-        },
-        sort_keys=True,
-    ).encode("utf-8")
-    sig = priv.sign(sample_statement)
+    bench_scope = ArtifactScope(
+        pipeline_id="ghcr.io/org/orders-service",
+        environment="production",
+        commit_sha="9f8e7d6c5b4a3210",
+        artifact_digest="sha256:" + "a" * 64,
+    )
+    signed_envelope = create_signed_dsse_statement(
+        key_id="github-actions-oidc-builder",
+        private_key=priv,
+        evidence_id=2,
+        evidence_kind="slsa_build_provenance",
+        predicate_type="https://slsa.dev/provenance/v1",
+        scope=bench_scope,
+        issued_at_ns=1_000_000_000,
+        expires_at_ns=601_000_000_000,
+    )
+    verifier = DSSEAttestationVerifier.from_role_bindings(
+        [
+            SignerRoleBinding(
+                key_id="github-actions-oidc-builder",
+                public_key=pub,
+                allowed_evidence_ids=frozenset({2}),
+                allowed_evidence_kinds=frozenset({"slsa_build_provenance"}),
+                allowed_predicate_types=frozenset({"https://slsa.dev/provenance/v1"}),
+                max_scope=ArtifactScope("ghcr.io/org/orders-service", "production", "*", "*"),
+                allow_wildcard_digest=False,
+            )
+        ],
+        canonical_channels={"slsa_build_provenance": 2},
+    )
 
-    # Measure genuine local Ed25519 + SHA-256 verification latency on this machine
-    verify_samples_ns = []
+    # 1) Measure full end-to-end DSSEv1 + Base64 + PAE + Ed25519 + SignerRoleBinding + JSON + SHA-256 pipeline
+    full_dsse_samples_ns = []
+    for _ in range(1500):
+        t0 = time.perf_counter_ns()
+        rec_out = verifier.verify_and_extract(signed_envelope)
+        t1 = time.perf_counter_ns()
+        assert rec_out.evidence_id == 2
+        full_dsse_samples_ns.append(t1 - t0)
+    full_dsse_stats = dist_stats_us(full_dsse_samples_ns)
+    full_dsse_us = full_dsse_stats["median_us"]
+
+    # 2) Measure raw Ed25519 + SHA-256 primitive alone for component decomposition
+    sample_statement = json.dumps(signed_envelope, sort_keys=True).encode("utf-8")
+    raw_sig = priv.sign(sample_statement)
+    raw_samples_ns = []
     for _ in range(1500):
         t0 = time.perf_counter_ns()
         _ = hashlib.sha256(sample_statement).hexdigest()
-        pub.verify(sig, sample_statement)
+        pub.verify(raw_sig, sample_statement)
         t1 = time.perf_counter_ns()
-        verify_samples_ns.append(t1 - t0)
-    dsse_verify_stats = dist_stats_us(verify_samples_ns)
-    dsse_us = dsse_verify_stats["median_us"]
+        raw_samples_ns.append(t1 - t0)
+    raw_crypto_stats = dist_stats_us(raw_samples_ns)
 
-    # Evaluate across all 3 topologies at N=10,000
+    # Evaluate obligation reevaluation avoidance & modeled cost profiles across all 3 topologies at N=10,000
     nq = 10000
     topo_operational = []
     for topo_name, builder_fn in [
@@ -745,7 +782,6 @@ def run_exp5_practical_cicd_value() -> dict:
         med_withdrawn = float(np.median(withdrawn_cs))
         preserved_pct = round(100.0 * (total_caps - med_withdrawn) / max(1, total_caps), 3)
 
-        # Compare external verification time per event: affected obligations vs full 10,000 obligations
         topo_operational.append(
             {
                 "topology": topo_name,
@@ -753,25 +789,39 @@ def run_exp5_practical_cicd_value() -> dict:
                 "capabilities": total_caps,
                 "rechecked_obligations_median": med_cand_q,
                 "rechecked_obligations_p95": round(p95_cand_q, 1),
-                "avoided_obligation_rechecks_median_pct": round(
+                "avoided_obligation_reevaluations_median_pct": round(
                     100.0 * (1.0 - med_cand_q / nq), 3
                 ),
                 "withdrawn_capabilities_median": med_withdrawn,
                 "unrelated_capabilities_preserved_median_pct": preserved_pct,
                 "global_freeze_preserved_pct": 0.0,
                 "per_event_verification_budget_ms": {
-                    "local_ed25519_dsse_incremental_ms": round(med_cand_q * dsse_us / 1000.0, 3),
-                    "local_ed25519_dsse_full_ms": round(nq * dsse_us / 1000.0, 2),
-                    "vpc_cache_2ms_incremental_ms": round(med_cand_q * 2.0, 2),
-                    "vpc_cache_2ms_full_ms": round(nq * 2.0, 1),
-                    "remote_transparency_log_15ms_incremental_ms": round(med_cand_q * 15.0, 2),
-                    "remote_transparency_log_15ms_full_ms": round(nq * 15.0, 1),
+                    "measured_local_full_dsse_incremental_ms": round(
+                        med_cand_q * full_dsse_us / 1000.0, 3
+                    ),
+                    "measured_local_full_dsse_full_ms": round(nq * full_dsse_us / 1000.0, 2),
+                    "modeled_vpc_cache_2ms_incremental_ms": round(med_cand_q * 2.0, 2),
+                    "modeled_vpc_cache_2ms_full_ms": round(nq * 2.0, 1),
+                    "modeled_remote_transparency_log_15ms_incremental_ms": round(
+                        med_cand_q * 15.0, 2
+                    ),
+                    "modeled_remote_transparency_log_15ms_full_ms": round(nq * 15.0, 1),
                 },
             }
         )
 
     return {
-        "measured_ed25519_dsse_verify_us": dsse_verify_stats,
+        "measured_full_dsse_role_bound_verify_us": full_dsse_stats,
+        "measured_raw_ed25519_sha256_us": raw_crypto_stats,
+        "external_cost_model_assumptions_ms": {
+            "vpc_attestation_cache_ms_per_obligation": 2.0,
+            "remote_transparency_or_registry_ms_per_obligation": 15.0,
+            "methodology_note": (
+                "Local full-DSSE verification latency is measured directly over 1,500 signed in-toto/DSSEv1 "
+                "envelopes; VPC-cache (2 ms) and remote registry/transparency-log (15 ms) budgets are analytical "
+                "cost models multiplying measured obligation reevaluation counts by assumed per-check I/O latency."
+            ),
+        },
         "topology_operational_impact_10k": topo_operational,
     }
 

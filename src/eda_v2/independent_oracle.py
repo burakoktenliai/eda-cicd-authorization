@@ -1,11 +1,12 @@
-"""Independent set-theoretic specification oracle and Rego cross-validator for EDA v2.
+"""Independent set-theoretic specification oracle and Rego cross-validator for EDA v2 (R6.1).
 
 Designed specifically to resolve the R5 oracle-blindness defect and shared-code threat:
   1. Zero imports from `eda_v2.engine` or `eda_v2.model`.
   2. Operates solely on serialized policy dictionaries and raw transition events.
-  3. Tracks its own pre-event `held` set, `eligible_since_ns`, and `consumed_approvals`
-     from genesis so accidental over-revocation, under-revocation, premature grant,
-     and silent auto-grant are all detected immediately.
+  3. Tracks its own pre-event `held` set, continuous-time `eligible_since_ns`, tombstones,
+     one-time bootstrap seal, and `consumed_approvals` from genesis so accidental
+     over-revocation, under-revocation, premature grant, unobserved TTL-gap retention,
+     equal-timestamp tombstone resurrection, and silent auto-grant are all detected.
   4. Compiles policies to Rego v1 (`package eda.oracle`) for external cross-language
      verification against CNCF Open Policy Agent (`opa eval` / `opa run --server`).
 """
@@ -22,6 +23,18 @@ def scope_covers(ev_scope: Dict[str, str], target_scope: Dict[str, str]) -> bool
         if ev_scope[key] != "*" and ev_scope[key] != target_scope[key]:
             return False
     return True
+
+
+def canonical_record_dict(r: Dict[str, Any], default_now_ns: int) -> Dict[str, Any]:
+    return {
+        "evidence_id": int(r["evidence_id"]),
+        "kind": str(r.get("kind", "generic")),
+        "scope": dict(r["scope"]),
+        "issued_at_ns": int(r.get("issued_at_ns", default_now_ns)),
+        "expires_at_ns": int(r["expires_at_ns"]) if r.get("expires_at_ns") is not None else None,
+        "source_ts_ns": int(r.get("source_ts_ns", default_now_ns)),
+        "payload_digest": str(r.get("payload_digest", "")),
+    }
 
 
 class IndependentSpecificationOracle:
@@ -49,25 +62,45 @@ class IndependentSpecificationOracle:
         self.eligible: List[bool] = [False] * len(self.capabilities)
         self.held: Set[int] = set()
         self.eligible_since_ns: List[Optional[int]] = [None] * len(self.capabilities)
+        self.bootstrap_sealed: bool = False
         self.processed_events: Set[str] = set()
         self.consumed_approvals: Set[str] = set()
 
-    def _active_evidence_set(self, now_ns: int) -> Set[int]:
+    def _active_evidence_set_for_scope(
+        self, now_ns: int, target_scope: Dict[str, str]
+    ) -> Set[int]:
         active: Set[int] = set()
         for eid, rec in list(self.records.items()):
             exp = rec.get("expires_at_ns")
             if exp is not None and now_ns >= exp:
                 continue
-            if scope_covers(rec["scope"], self.target_scope):
+            if scope_covers(rec["scope"], target_scope):
                 active.add(eid)
         return active
 
-    def _purge_expired_records(self, now_ns: int) -> None:
-        for eid, rec in list(self.records.items()):
-            exp = rec.get("expires_at_ns")
-            if exp is not None and now_ns >= exp:
-                self.latest_source_ts[eid] = max(self.latest_source_ts.get(eid, 0), exp)
-                del self.records[eid]
+    def _advance_time_and_reap(self, now_ns: int) -> None:
+        """Process all passive TTL expirations <= now_ns in strict ascending chronological order."""
+        exp_instants = sorted(
+            {
+                int(rec["expires_at_ns"])
+                for rec in self.records.values()
+                if rec.get("expires_at_ns") is not None and int(rec["expires_at_ns"]) <= now_ns
+            }
+        )
+        for t_exp in exp_instants:
+            had_active = False
+            for eid, rec in list(self.records.items()):
+                exp = rec.get("expires_at_ns")
+                if exp is not None and int(exp) == t_exp:
+                    if scope_covers(rec["scope"], self.target_scope):
+                        had_active = True
+                    self.latest_source_ts[eid] = max(
+                        self.latest_source_ts.get(eid, 0), int(rec["source_ts_ns"])
+                    )
+                    del self.records[eid]
+            if had_active:
+                self.bootstrap_sealed = True
+                self._recompute_non_widening(t_exp)
 
     def _eval_obligation(self, q_idx: int, active: Set[int]) -> bool:
         ob = self.obligations[q_idx]
@@ -97,16 +130,25 @@ class IndependentSpecificationOracle:
         target_scope: Dict[str, str],
         initial_held: Optional[Set[int]],
         now_ns: int,
+        bootstrap_sealed: Optional[bool] = None,
     ) -> None:
         self.target_scope = dict(target_scope)
         self.records.clear()
         self.latest_source_ts.clear()
-        for r in initial_records:
-            eid = int(r["evidence_id"])
-            self.records[eid] = dict(r)
-            self.latest_source_ts[eid] = int(r.get("source_ts_ns", now_ns))
+        for raw_r in initial_records:
+            r = canonical_record_dict(raw_r, now_ns)
+            eid = r["evidence_id"]
+            exp = r["expires_at_ns"]
+            if exp is not None and now_ns >= exp:
+                self.latest_source_ts[eid] = max(
+                    self.latest_source_ts.get(eid, 0), r["source_ts_ns"]
+                )
+                self.records.pop(eid, None)
+            else:
+                self.records[eid] = r
+                self.latest_source_ts[eid] = r["source_ts_ns"]
 
-        active = self._active_evidence_set(now_ns)
+        active = self._active_evidence_set_for_scope(now_ns, self.target_scope)
         self.supported = [
             self._eval_obligation(q, active) for q in range(len(self.obligations))
         ]
@@ -119,17 +161,17 @@ class IndependentSpecificationOracle:
         ]
         if initial_held is None:
             self.held = {c for c, el in enumerate(self.eligible) if el}
+            self.bootstrap_sealed = True if bootstrap_sealed is None else bool(bootstrap_sealed)
         else:
             self.held = set(initial_held)
+            self.bootstrap_sealed = False if bootstrap_sealed is None else bool(bootstrap_sealed)
         self.processed_events.clear()
         self.consumed_approvals.clear()
 
-    def _recompute_non_widening(self, now_ns: int) -> None:
-        """Apply exact set-theoretic update: Held' = Held_prev ∩ Eligible(V')."""
+    def _recompute_non_widening_over_active(self, active: Set[int], now_ns: int) -> None:
         pre_held = set(self.held)
         pre_eligible = list(self.eligible)
 
-        active = self._active_evidence_set(now_ns)
         self.supported = [
             self._eval_obligation(q, active) for q in range(len(self.obligations))
         ]
@@ -146,21 +188,98 @@ class IndependentSpecificationOracle:
 
         # Critical oracle rule: computes intersection with PRE-EVENT held set!
         self.held = {c for c in pre_held if self.eligible[c]}
+        if self.held != pre_held:
+            self.bootstrap_sealed = True
+
+    def _recompute_non_widening(self, now_ns: int) -> None:
+        active = self._active_evidence_set_for_scope(now_ns, self.target_scope)
+        self._recompute_non_widening_over_active(active, now_ns)
+
+    def step_bootstrap(
+        self,
+        *,
+        capabilities: Optional[List[int]] = None,
+        approval: Optional[Dict[str, Any]] = None,
+        now_ns: int,
+        event_id: str = "bootstrap_initialize",
+    ) -> None:
+        if self.bootstrap_sealed:
+            raise ValueError("Bootstrap already sealed in oracle")
+        self._advance_time_and_reap(now_ns)
+        if self.bootstrap_sealed:
+            raise ValueError("Bootstrap sealed due to pre-bootstrap TTL expiry")
+
+        if approval is not None:
+            app_id = approval["approval_id"]
+            if not app_id or app_id in self.consumed_approvals:
+                raise ValueError("Replay or empty approval_id")
+            if approval["target_scope"] != self.target_scope:
+                raise ValueError("Scope mismatch")
+            if not (approval["issued_at_ns"] <= now_ns <= approval["expires_at_ns"]):
+                raise ValueError("Approval outside validity window")
+            target_caps = sorted(set(approval["capabilities"]))
+        elif capabilities is not None:
+            target_caps = sorted(set(capabilities))
+        else:
+            target_caps = [c for c, el in enumerate(self.eligible) if el]
+
+        for c in target_caps:
+            if not self.eligible[c]:
+                raise ValueError(f"Cannot bootstrap ineligible capability {c}")
+        for c in target_caps:
+            self.held.add(c)
+
+        self.bootstrap_sealed = True
+        if approval is not None:
+            self.consumed_approvals.add(approval["approval_id"])
+        if event_id:
+            self.processed_events.add(event_id)
 
     def step_ingest(
         self, records: List[Dict[str, Any]], *, now_ns: int, event_id: str = ""
     ) -> None:
         if event_id and event_id in self.processed_events:
             return
-        for r in records:
-            eid = int(r["evidence_id"])
-            src_ts = int(r.get("source_ts_ns", now_ns))
-            if eid in self.latest_source_ts and src_ts < self.latest_source_ts[eid]:
-                raise ValueError("Out-of-order event in oracle")
-        for r in records:
-            eid = int(r["evidence_id"])
-            self.records[eid] = dict(r)
-            self.latest_source_ts[eid] = int(r.get("source_ts_ns", now_ns))
+        self._advance_time_and_reap(now_ns)
+
+        normalized = [canonical_record_dict(r, now_ns) for r in records]
+        staged_ts: Dict[int, int] = {}
+        staged_rec: Dict[int, Optional[Dict[str, Any]]] = {}
+        for r in normalized:
+            eid = r["evidence_id"]
+            src_ts = r["source_ts_ns"]
+            if eid in staged_ts:
+                prev_ts: Optional[int] = staged_ts[eid]
+                existing = staged_rec[eid]
+            else:
+                prev_ts = self.latest_source_ts.get(eid)
+                existing = self.records.get(eid)
+
+            if prev_ts is not None:
+                if src_ts < prev_ts:
+                    raise ValueError("Out-of-order event in oracle")
+                if src_ts == prev_ts:
+                    if existing is None:
+                        raise ValueError("Equal-timestamp tombstone conflict in oracle")
+                    if existing != r:
+                        raise ValueError("Equal-timestamp payload conflict in oracle")
+
+            staged_ts[eid] = src_ts
+            exp = r["expires_at_ns"]
+            staged_rec[eid] = None if (exp is not None and now_ns >= exp) else r
+
+        for r in normalized:
+            eid = r["evidence_id"]
+            exp = r["expires_at_ns"]
+            if exp is not None and now_ns >= exp:
+                self.records.pop(eid, None)
+                self.latest_source_ts[eid] = max(
+                    self.latest_source_ts.get(eid, 0), r["source_ts_ns"]
+                )
+            else:
+                self.records[eid] = dict(r)
+                self.latest_source_ts[eid] = r["source_ts_ns"]
+
         if event_id:
             self.processed_events.add(event_id)
         self._recompute_non_widening(now_ns)
@@ -175,10 +294,13 @@ class IndependentSpecificationOracle:
     ) -> None:
         if event_id and event_id in self.processed_events:
             return
+        self._advance_time_and_reap(now_ns)
+
         eff_ts = now_ns if source_ts_ns is None else source_ts_ns
         for eid in evidence_ids:
             if eid in self.latest_source_ts and eff_ts < self.latest_source_ts[eid]:
                 raise ValueError("Out-of-order invalidation in oracle")
+        self.bootstrap_sealed = True
         for eid in evidence_ids:
             self.records.pop(eid, None)
             self.latest_source_ts[eid] = eff_ts
@@ -187,25 +309,32 @@ class IndependentSpecificationOracle:
         self._recompute_non_widening(now_ns)
 
     def step_reap_expired(self, now_ns: int) -> None:
-        self._purge_expired_records(now_ns)
-        self._recompute_non_widening(now_ns)
+        self._advance_time_and_reap(now_ns)
 
     def step_rebind_scope(
         self, new_scope: Dict[str, str], *, now_ns: int, event_id: str = ""
     ) -> None:
         if event_id and event_id in self.processed_events:
             return
+        self._advance_time_and_reap(now_ns)
+        self.bootstrap_sealed = True
+
+        old_active = self._active_evidence_set_for_scope(now_ns, self.target_scope)
+        new_active = self._active_evidence_set_for_scope(now_ns, new_scope)
+        bridge_active = old_active & new_active
+
         self.target_scope = dict(new_scope)
+        self._recompute_non_widening_over_active(bridge_active, now_ns)
+        self._recompute_non_widening_over_active(new_active, now_ns)
         if event_id:
             self.processed_events.add(event_id)
-        self._recompute_non_widening(now_ns)
 
     def step_explicit_restore(
         self, approval: Dict[str, Any], *, now_ns: int, event_id: str = ""
     ) -> None:
         if event_id and event_id in self.processed_events:
             return
-        self.step_reap_expired(now_ns)
+        self._advance_time_and_reap(now_ns)
         app_id = approval["approval_id"]
         if not app_id or app_id in self.consumed_approvals:
             raise ValueError("Replay or empty approval_id")
@@ -222,6 +351,7 @@ class IndependentSpecificationOracle:
                 elig_since = self.eligible_since_ns[c]
                 if elig_since is not None and approval["issued_at_ns"] < elig_since:
                     raise ValueError("Approval predates recovery")
+        self.bootstrap_sealed = True
         for c in caps:
             if self.eligible[c] and c not in self.held:
                 elig_since = self.eligible_since_ns[c]
@@ -263,16 +393,7 @@ class IndependentSpecificationOracle:
 
 
 def compile_policy_to_rego_v1(policy_spec: Dict[str, Any], package_name: str = "eda.oracle") -> str:
-    """Compile a serialized EDA v2 policy specification into an executable Rego v1 module.
-
-    Input document format expected by Rego:
-      input.valid_evidence : object mapping stringified evidence_id -> true
-      input.pre_held       : array of capability integer IDs held prior to event
-    Outputs:
-      data.<package>.supported_obligations : set of supported obligation IDs
-      data.<package>.eligible_capabilities : set of eligible capability IDs
-      data.<package>.retained_held         : set of retained held capability IDs
-    """
+    """Compile a serialized EDA v2 policy specification into an executable Rego v1 module."""
     lines = [
         f"package {package_name}",
         "import rego.v1",

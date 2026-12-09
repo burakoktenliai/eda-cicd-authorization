@@ -1,25 +1,28 @@
-"""EDA v2 Incremental Evidence-Dependent Authorization Engine.
+"""EDA v2 Incremental Evidence-Dependent Authorization Engine (R6.1 Hardened).
 
-Implements the complete 6-transition formal state machine:
-  T1. ingest_evidence      - Scoped evidence arrival/refresh (never auto-grants held)
-  T2. invalidate_evidence  - Explicit revocation/invalidation (narrows held via affected region)
-  T3. reap_expired         - Passive wall-clock/monotonic TTL expiration via O(1)-peek min-heap
+Implements the complete audited state-transition machine:
+  T0. initialize_bootstrap - Single-use, permanently sealed genesis grant transaction
+  T1. ingest_evidence      - Pre-reaped, causally ordered scoped evidence arrival/refresh (never grants held)
+  T2. invalidate_evidence  - Pre-reaped explicit revocation/invalidation (revocation-wins tie-breaking)
+  T3. reap_expired         - Chronological passive wall-clock TTL expiration across all scoped records
   T4. explicit_restore     - Mandatory, single-use, scope-bound, post-recovery, dwell-gated grant
-  T5. rebind_target_scope  - Artifact/commit/environment scope transition
+  T5. rebind_target_scope  - Two-phase bridge-confluent artifact/commit/environment scope transition
   T6. authorize_action     - Synchronous enforcement gate with pre-check TTL reaping
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import heapq
-from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from .model import (
     ArtifactScope,
+    BootstrapAlreadySealedError,
     CapabilitySpec,
+    CausalConflictError,
     EngineError,
     EvidenceRecord,
     GLOBAL_WILDCARD_SCOPE,
@@ -43,6 +46,7 @@ GENESIS_HASH = "0" * 64
 @dataclass
 class EngineState:
     """Mutable runtime authorization state maintained atomically by EDAv2Engine."""
+
     target_scope: ArtifactScope
     active_flags: bytearray
     active_set: Set[int]
@@ -56,6 +60,7 @@ class EngineState:
     expiry_heap: List[Tuple[int, int]] = field(default_factory=list)
     seq: int = 0
     last_ledger_hash: str = GENESIS_HASH
+    bootstrap_sealed: bool = False
     processed_events: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     consumed_approvals: Dict[str, Tuple[str, int, Tuple[int, ...]]] = field(default_factory=dict)
 
@@ -126,7 +131,12 @@ class EDAv2Engine:
         self._cap_req_tuples: List[Tuple[int, ...]] = []
         for c_idx, cap in enumerate(self.capabilities):
             for q_idx in cap.requires:
-                if not isinstance(q_idx, int) or isinstance(q_idx, bool) or q_idx < 0 or q_idx >= self.n_obligations:
+                if (
+                    not isinstance(q_idx, int)
+                    or isinstance(q_idx, bool)
+                    or q_idx < 0
+                    or q_idx >= self.n_obligations
+                ):
                     raise InvalidObligationError(
                         f"Capability {c_idx} references undeclared obligation {q_idx}"
                     )
@@ -170,8 +180,13 @@ class EDAv2Engine:
         initial_held: Optional[Iterable[int]] = None,
         now_ns: int = 0,
         persist_checkpoint: bool = True,
+        bootstrap_sealed: Optional[bool] = None,
     ) -> EngineState:
-        """Construct a fresh, fully evaluated EngineState."""
+        """Construct a fresh, fully evaluated EngineState.
+
+        Maintains the universal expiry-heap invariant: EVERY unexpired present record with
+        `expires_at_ns is not None` is tracked in `expiry_heap`, regardless of current scope.
+        """
         records: Dict[int, EvidenceRecord] = {}
         latest_source_ts: Dict[int, int] = {}
         max_eid = self._flag_capacity - 1
@@ -185,18 +200,27 @@ class EDAv2Engine:
                 raise ValueError(f"Negative evidence ID {rec.evidence_id}")
             if rec.evidence_id > max_eid:
                 max_eid = rec.evidence_id
-            records[rec.evidence_id] = rec
-            latest_source_ts[rec.evidence_id] = rec.source_ts_ns
+            if rec.expires_at_ns is not None and now_ns >= rec.expires_at_ns:
+                # Already expired at initialization time -> record causal tombstone only.
+                latest_source_ts[rec.evidence_id] = max(
+                    latest_source_ts.get(rec.evidence_id, 0),
+                    rec.source_ts_ns,
+                )
+                records.pop(rec.evidence_id, None)
+            else:
+                records[rec.evidence_id] = rec
+                latest_source_ts[rec.evidence_id] = rec.source_ts_ns
 
         active_flags = bytearray(max_eid + 1)
         active_set: Set[int] = set()
         expiry_heap: List[Tuple[int, int]] = []
         for eid, rec in records.items():
+            # Track TTL in expiry_heap for ALL present records, even if currently out of scope!
+            if rec.expires_at_ns is not None:
+                heapq.heappush(expiry_heap, (rec.expires_at_ns, eid))
             if rec.is_valid_at(now_ns, target_scope):
                 active_flags[eid] = 1
                 active_set.add(eid)
-                if rec.expires_at_ns is not None:
-                    heapq.heappush(expiry_heap, (rec.expires_at_ns, eid))
 
         supported = [ob.evaluate_array(active_flags, active_set) for ob in self.obligations]
         eligible = [
@@ -209,6 +233,7 @@ class EDAv2Engine:
         held_flags = bytearray(self.n_capabilities)
         if initial_held is None:
             held = {c for c, is_el in enumerate(eligible) if is_el}
+            sealed = True if bootstrap_sealed is None else bool(bootstrap_sealed)
         else:
             held = set()
             for c in initial_held:
@@ -216,6 +241,7 @@ class EDAv2Engine:
                 if not eligible[c]:
                     raise EngineError(f"Initial held capability {c} is not eligible")
                 held.add(c)
+            sealed = False if bootstrap_sealed is None else bool(bootstrap_sealed)
         for c in held:
             held_flags[c] = 1
 
@@ -231,6 +257,7 @@ class EDAv2Engine:
             held_flags=held_flags,
             eligible_since_ns=eligible_since_ns,
             expiry_heap=expiry_heap,
+            bootstrap_sealed=sealed,
         )
         if self.store is not None and persist_checkpoint:
             self.store.save_full_checkpoint(
@@ -243,26 +270,41 @@ class EDAv2Engine:
                 eligible_since_ns=st.eligible_since_ns,
                 processed_events=st.processed_events,
                 consumed_approvals=st.consumed_approvals,
+                bootstrap_sealed=st.bootstrap_sealed,
             )
         return st
 
     def load_from_store(self, now_ns: int) -> EngineState:
-        """Rehydrate EngineState across a process restart and immediately reap expired TTLs."""
+        """Rehydrate EngineState across a process restart and immediately purge offline-expired TTLs."""
         if self.store is None or not self.store.has_persisted_state():
             raise EngineError("No persisted state found in SQLiteStateStore")
         raw = self.store.load_state()
         target_scope: ArtifactScope = raw["target_scope"]
-        records: Dict[int, EvidenceRecord] = raw["records"]
-        max_eid = max([self._flag_capacity - 1, *records.keys()])
+        loaded_records: Dict[int, EvidenceRecord] = raw["records"]
+        latest_source_ts: Dict[int, int] = raw["latest_source_ts"]
+        bootstrap_sealed: bool = bool(raw.get("bootstrap_sealed", False))
+
+        records: Dict[int, EvidenceRecord] = {}
+        purged_offline = False
+        for eid, rec in loaded_records.items():
+            if rec.expires_at_ns is not None and now_ns >= rec.expires_at_ns:
+                latest_source_ts[eid] = max(
+                    latest_source_ts.get(eid, 0), rec.source_ts_ns
+                )
+                purged_offline = True
+            else:
+                records[eid] = rec
+
+        max_eid = max([self._flag_capacity - 1, *records.keys(), *latest_source_ts.keys()])
         active_flags = bytearray(max_eid + 1)
         active_set: Set[int] = set()
         expiry_heap: List[Tuple[int, int]] = []
         for eid, rec in records.items():
+            if rec.expires_at_ns is not None:
+                heapq.heappush(expiry_heap, (rec.expires_at_ns, eid))
             if rec.is_valid_at(now_ns, target_scope):
                 active_flags[eid] = 1
                 active_set.add(eid)
-                if rec.expires_at_ns is not None:
-                    heapq.heappush(expiry_heap, (rec.expires_at_ns, eid))
 
         supported = [ob.evaluate_array(active_flags, active_set) for ob in self.obligations]
         eligible = [all(supported[q] for q in reqs) for reqs in self._cap_req_tuples]
@@ -284,12 +326,15 @@ class EDAv2Engine:
             else:
                 eligible_since_ns[c] = None
 
+        if purged_offline or held != persisted_held:
+            bootstrap_sealed = True
+
         st = EngineState(
             target_scope=target_scope,
             active_flags=active_flags,
             active_set=active_set,
             records=records,
-            latest_source_ts=raw["latest_source_ts"],
+            latest_source_ts=latest_source_ts,
             supported=supported,
             eligible=eligible,
             held=held,
@@ -298,11 +343,17 @@ class EDAv2Engine:
             expiry_heap=expiry_heap,
             seq=raw["seq"],
             last_ledger_hash=raw["last_ledger_hash"],
+            bootstrap_sealed=bootstrap_sealed,
             processed_events=raw["processed_events"],
             consumed_approvals=raw["consumed_approvals"],
         )
-        # Persist any offline-expiry withdrawal atomically.
-        if held != persisted_held or eligible_since_ns != persisted_elig_since:
+        # Persist any offline-expiry withdrawal or tombstone purge atomically.
+        if (
+            purged_offline
+            or held != persisted_held
+            or eligible_since_ns != persisted_elig_since
+            or bootstrap_sealed != bool(raw.get("bootstrap_sealed", False))
+        ):
             self.store.save_full_checkpoint(
                 target_scope=st.target_scope,
                 seq=st.seq,
@@ -313,6 +364,7 @@ class EDAv2Engine:
                 eligible_since_ns=st.eligible_since_ns,
                 processed_events=st.processed_events,
                 consumed_approvals=st.consumed_approvals,
+                bootstrap_sealed=st.bootstrap_sealed,
             )
         return st
 
@@ -514,6 +566,7 @@ class EDAv2Engine:
                 eligible_since_ns=st.eligible_since_ns,
                 receipt=receipt,
                 consumed_approval=consumed_approval,
+                bootstrap_sealed=st.bootstrap_sealed,
             )
         return receipt
 
@@ -538,8 +591,131 @@ class EDAv2Engine:
             ledger_hash=st.last_ledger_hash,
         )
 
+    def _verify_approval_token(
+        self, st: EngineState, approval: RestorationApproval, now_ns: int
+    ) -> List[int]:
+        if not isinstance(approval, RestorationApproval):
+            raise TypeError("Approval must be a structured RestorationApproval token")
+        if not approval.approval_id:
+            raise StaleApprovalError("approval_id must be non-empty")
+        if approval.approval_id in st.consumed_approvals:
+            raise StaleApprovalError(f"Replay detected for approval_id={approval.approval_id!r}")
+        if approval.target_scope != st.target_scope:
+            raise ScopeMismatchError(
+                f"Approval scope {approval.target_scope} does not match engine scope {st.target_scope}"
+            )
+        if now_ns < approval.issued_at_ns or now_ns > approval.expires_at_ns:
+            raise StaleApprovalError(
+                f"Approval {approval.approval_id!r} outside validity window "
+                f"[{approval.issued_at_ns}, {approval.expires_at_ns}] at now_ns={now_ns}"
+            )
+        if self.approver_public_keys:
+            pub = self.approver_public_keys.get(approval.approver_id)
+            if pub is None:
+                raise StaleApprovalError(f"Unknown approver_id={approval.approver_id!r}")
+            try:
+                sig_bytes = bytes.fromhex(approval.signature_hex)
+                pub.verify(sig_bytes, approval.canonical_payload())
+            except (ValueError, InvalidSignature) as exc:
+                raise StaleApprovalError("Invalid Ed25519 signature on RestorationApproval") from exc
+
+        sorted_caps = sorted(approval.capabilities)
+        for c in sorted_caps:
+            self._validate_capability_id(c)
+        return sorted_caps
+
     # -------------------------------------------------------------------------
-    # T1: Scoped Evidence Ingestion / Refresh
+    # T0: Single-Use, Audited Genesis Bootstrap Initialization (Fixes B01)
+    # -------------------------------------------------------------------------
+    def initialize_bootstrap(
+        self,
+        st: EngineState,
+        *,
+        approval: Optional[RestorationApproval] = None,
+        capabilities: Optional[Iterable[int]] = None,
+        now_ns: int,
+        event_id: str = "bootstrap_initialize",
+    ) -> TransitionReceipt:
+        """One-time genesis initialization transaction that audits initial grants and seals forever.
+
+        Cannot be invoked once `st.bootstrap_sealed` is True (after first bootstrap or after any
+        revocation, passive TTL expiration, blocker withdrawal, scope rebind, or explicit restore).
+        """
+        if st.bootstrap_sealed:
+            raise BootstrapAlreadySealedError(
+                "Genesis bootstrap initialization is permanently sealed on this EngineState"
+            )
+        # Reap any evidence that already expired prior to bootstrap completion.
+        self.reap_expired(st, now_ns)
+        if st.bootstrap_sealed:
+            raise BootstrapAlreadySealedError(
+                "Genesis bootstrap sealed due to pre-bootstrap evidence TTL expiration"
+            )
+
+        consumed_approval: Optional[Tuple[str, str, int, Tuple[int, ...]]] = None
+        if self.approver_public_keys or approval is not None:
+            if approval is None:
+                raise StaleApprovalError(
+                    "Signed RestorationApproval is required for bootstrap when approver keys are configured"
+                )
+            target_caps = self._verify_approval_token(st, approval, now_ns)
+            if capabilities is not None and sorted(set(capabilities)) != target_caps:
+                raise ScopeMismatchError(
+                    "Requested bootstrap capabilities do not match signed approval capabilities"
+                )
+        else:
+            if capabilities is None:
+                target_caps = [c for c, ok in enumerate(st.eligible) if ok]
+            else:
+                target_caps = sorted(set(capabilities))
+                for c in target_caps:
+                    self._validate_capability_id(c)
+
+        for c in target_caps:
+            if not st.eligible[c]:
+                raise EngineError(f"Cannot bootstrap currently ineligible capability {c}")
+
+        granted: List[int] = []
+        for c in target_caps:
+            if st.eligible[c] and not st.held_flags[c]:
+                st.held.add(c)
+                st.held_flags[c] = 1
+                granted.append(c)
+
+        st.bootstrap_sealed = True
+        if approval is not None:
+            st.consumed_approvals[approval.approval_id] = (
+                approval.approver_id,
+                now_ns,
+                tuple(granted),
+            )
+            consumed_approval = (
+                approval.approval_id,
+                approval.approver_id,
+                now_ns,
+                tuple(granted),
+            )
+
+        return self._finalize_receipt(
+            st,
+            event_id=event_id,
+            transition_type="bootstrap_initialize",
+            now_ns=now_ns,
+            used_fallback=False,
+            fallback_reason="",
+            cand_q=0,
+            changed_q=0,
+            reached_c=len(target_caps),
+            withdrawn=(),
+            newly_eligible=(),
+            granted=granted,
+            expired_eids=(),
+            touched_caps=granted,
+            consumed_approval=consumed_approval,
+        )
+
+    # -------------------------------------------------------------------------
+    # T1: Scoped Evidence Ingestion / Refresh (Fixes B01, B02, B03, B05)
     # -------------------------------------------------------------------------
     def ingest_evidence(
         self,
@@ -552,39 +728,92 @@ class EDAv2Engine:
         if event_id and event_id in st.processed_events:
             return self._duplicate_receipt(st, event_id, "ingest_evidence", now_ns)
 
+        # B03 Fix: Synchronously reap all records whose TTL expired at or before `now_ns`
+        # BEFORE comparing active flags, ensuring unobserved expiry-refresh gaps withdraw
+        # held authority and reset continuous dwell clocks.
+        self.reap_expired(st, now_ns)
+
         normalized: List[EvidenceRecord] = []
+        staged_ts: Dict[int, int] = {}
+        staged_rec: Dict[int, Optional[EvidenceRecord]] = {}
+
         for item in records:
             rec = (
                 EvidenceRecord(evidence_id=int(item), issued_at_ns=now_ns, source_ts_ns=now_ns)
                 if isinstance(item, int)
                 else item
             )
-            if rec.evidence_id < 0:
-                raise ValueError(f"Negative evidence ID {rec.evidence_id}")
-            prev_ts = st.latest_source_ts.get(rec.evidence_id)
-            if prev_ts is not None and rec.source_ts_ns < prev_ts:
-                raise OutOfOrderEventError(
-                    f"Out-of-order ingestion for evidence {rec.evidence_id}: "
-                    f"source_ts_ns={rec.source_ts_ns} < latest={prev_ts}"
-                )
+            eid = rec.evidence_id
+            if eid < 0:
+                raise ValueError(f"Negative evidence ID {eid}")
+
+            if eid in staged_ts:
+                prev_ts: Optional[int] = staged_ts[eid]
+                existing_rec = staged_rec[eid]
+            else:
+                prev_ts = st.latest_source_ts.get(eid)
+                existing_rec = st.records.get(eid)
+
+            if prev_ts is not None:
+                if rec.source_ts_ns < prev_ts:
+                    raise OutOfOrderEventError(
+                        f"Out-of-order ingestion for evidence {eid}: "
+                        f"source_ts_ns={rec.source_ts_ns} < latest={prev_ts}"
+                    )
+                if rec.source_ts_ns == prev_ts:
+                    # B05 Fix: Tombstones dominate positive assertions at equal timestamp,
+                    # and conflicting payloads at equal timestamp are rejected fail-closed.
+                    if existing_rec is None:
+                        raise CausalConflictError(
+                            f"Equal-timestamp ingestion cannot override revocation/expiry tombstone "
+                            f"for evidence {eid} at source_ts_ns={rec.source_ts_ns}"
+                        )
+                    if existing_rec != rec:
+                        raise CausalConflictError(
+                            f"Conflicting equal-timestamp ingestion for evidence {eid} "
+                            f"at source_ts_ns={rec.source_ts_ns}"
+                        )
+
+            staged_ts[eid] = rec.source_ts_ns
+            if rec.expires_at_ns is not None and now_ns >= rec.expires_at_ns:
+                staged_rec[eid] = None
+            else:
+                staged_rec[eid] = rec
             normalized.append(rec)
 
         changed_eids: List[int] = []
+        upserted_records: List[EvidenceRecord] = []
+        removed_ts: Dict[int, int] = {}
+
         for rec in normalized:
             eid = rec.evidence_id
             self._ensure_flag_capacity(st, eid)
-            st.records[eid] = rec
-            st.latest_source_ts[eid] = rec.source_ts_ns
             was_active = bool(st.active_flags[eid])
-            now_active = rec.is_valid_at(now_ns, st.target_scope)
+
+            if rec.expires_at_ns is not None and now_ns >= rec.expires_at_ns:
+                # Arrived already expired at `now_ns` -> record causal tombstone and deactivate.
+                st.records.pop(eid, None)
+                tomb_ts = max(st.latest_source_ts.get(eid, 0), rec.source_ts_ns)
+                st.latest_source_ts[eid] = tomb_ts
+                removed_ts[eid] = tomb_ts
+                now_active = False
+            else:
+                st.records[eid] = rec
+                st.latest_source_ts[eid] = rec.source_ts_ns
+                upserted_records.append(rec)
+                removed_ts.pop(eid, None)
+                # B02 Fix: Always push TTL to expiry_heap regardless of current scope coverage!
+                if rec.expires_at_ns is not None:
+                    heapq.heappush(st.expiry_heap, (rec.expires_at_ns, eid))
+                now_active = rec.is_valid_at(now_ns, st.target_scope)
+
             if now_active:
                 st.active_flags[eid] = 1
                 st.active_set.add(eid)
-                if rec.expires_at_ns is not None:
-                    heapq.heappush(st.expiry_heap, (rec.expires_at_ns, eid))
             else:
                 st.active_flags[eid] = 0
                 st.active_set.discard(eid)
+
             if was_active != now_active:
                 changed_eids.append(eid)
 
@@ -598,6 +827,9 @@ class EDAv2Engine:
             newly_el,
             touched_caps,
         ) = self._propagate_evidence_delta(st, changed_eids, now_ns)
+
+        if withdrawn:
+            st.bootstrap_sealed = True
 
         return self._finalize_receipt(
             st,
@@ -613,7 +845,8 @@ class EDAv2Engine:
             newly_eligible=newly_el,
             granted=(),
             expired_eids=(),
-            upserted_records=normalized,
+            upserted_records=upserted_records,
+            removed_evidence_ts=removed_ts,
             touched_caps=touched_caps,
         )
 
@@ -633,6 +866,8 @@ class EDAv2Engine:
         if event_id and event_id in st.processed_events:
             return self._duplicate_receipt(st, event_id, "invalidate_evidence", now_ns)
 
+        self.reap_expired(st, now_ns)
+
         eff_source_ts = now_ns if source_ts_ns is None else source_ts_ns
         eids = list(evidence_ids)
         for eid in eids:
@@ -645,6 +880,7 @@ class EDAv2Engine:
                     f"source_ts_ns={eff_source_ts} < latest={prev_ts}"
                 )
 
+        st.bootstrap_sealed = True
         changed_eids: List[int] = []
         removed_ts: Dict[int, int] = {}
         for eid in eids:
@@ -693,7 +929,7 @@ class EDAv2Engine:
         )
 
     # -------------------------------------------------------------------------
-    # T3: Passive TTL Expiration Reaping (O(1) peek when nothing expired)
+    # T3: Chronological Passive TTL Expiration Reaping (O(1) peek fast path)
     # -------------------------------------------------------------------------
     def reap_expired(
         self, st: EngineState, now_ns: int, *, event_id: str = ""
@@ -702,53 +938,83 @@ class EDAv2Engine:
         if not heap or heap[0][0] > now_ns:
             return None
 
-        expired_eids: List[int] = []
-        removed_ts: Dict[int, int] = {}
-        while heap and heap[0][0] <= now_ns:
-            exp_ns, eid = heapq.heappop(heap)
-            rec = st.records.get(eid)
-            # Ignore stale heap entries superseded by a fresher ingestion or revocation.
-            if rec is None or rec.expires_at_ns != exp_ns:
-                continue
-            st.records.pop(eid, None)
-            st.latest_source_ts[eid] = max(st.latest_source_ts.get(eid, 0), exp_ns)
-            removed_ts[eid] = st.latest_source_ts[eid]
-            if st.active_flags[eid]:
-                st.active_flags[eid] = 0
-                st.active_set.discard(eid)
-                expired_eids.append(eid)
+        pre_eligible = list(st.eligible)
+        all_expired_active_eids: List[int] = []
+        all_removed_ts: Dict[int, int] = {}
+        all_withdrawn: Set[int] = set()
+        all_touched_caps: Set[int] = set()
+        any_fallback = False
+        fb_reason_out = ""
+        total_cand_q = 0
+        total_changed_q = 0
+        total_reached_c = 0
 
-        if not expired_eids:
+        # Process distinct expiration timestamps in strict ascending chronological order
+        # so multi-record expirations (e.g., positive witness expiring before a negative blocker)
+        # faithfully detect transient ineligibility windows and reset dwell clocks.
+        while heap and heap[0][0] <= now_ns:
+            batch_exp_ns = heap[0][0]
+            batch_active_eids: List[int] = []
+            while heap and heap[0][0] == batch_exp_ns:
+                exp_ns, eid = heapq.heappop(heap)
+                rec = st.records.get(eid)
+                if rec is None or rec.expires_at_ns != exp_ns:
+                    continue
+                st.records.pop(eid, None)
+                st.latest_source_ts[eid] = max(st.latest_source_ts.get(eid, 0), rec.source_ts_ns)
+                all_removed_ts[eid] = st.latest_source_ts[eid]
+                if st.active_flags[eid]:
+                    st.active_flags[eid] = 0
+                    st.active_set.discard(eid)
+                    batch_active_eids.append(eid)
+
+            if batch_active_eids:
+                st.bootstrap_sealed = True
+                all_expired_active_eids.extend(batch_active_eids)
+                (
+                    u_fb,
+                    r_fb,
+                    cq,
+                    chq,
+                    rc,
+                    w_batch,
+                    _,
+                    t_caps,
+                ) = self._propagate_evidence_delta(st, batch_active_eids, batch_exp_ns)
+                if u_fb:
+                    any_fallback = True
+                    fb_reason_out = fb_reason_out or r_fb
+                total_cand_q += cq
+                total_changed_q += chq
+                total_reached_c += rc
+                all_withdrawn.update(w_batch)
+                all_touched_caps.update(t_caps)
+
+        if not all_expired_active_eids:
+            if all_removed_ts and self.store is not None:
+                self.store.persist_tombstones_only(all_removed_ts)
             return None
 
-        (
-            used_fb,
-            fb_reason,
-            cand_q,
-            changed_q,
-            reached_c,
-            withdrawn,
-            newly_el,
-            touched_caps,
-        ) = self._propagate_evidence_delta(st, expired_eids, now_ns)
-
+        newly_el_final = sorted(
+            c for c in all_touched_caps if (not pre_eligible[c]) and st.eligible[c]
+        )
         eff_event_id = event_id or f"ttl_reap_{st.seq + 1}_{now_ns}"
         return self._finalize_receipt(
             st,
             event_id=eff_event_id,
             transition_type="ttl_expiry",
             now_ns=now_ns,
-            used_fallback=used_fb,
-            fallback_reason=fb_reason,
-            cand_q=cand_q,
-            changed_q=changed_q,
-            reached_c=reached_c,
-            withdrawn=withdrawn,
-            newly_eligible=newly_el,
+            used_fallback=any_fallback,
+            fallback_reason=fb_reason_out,
+            cand_q=total_cand_q,
+            changed_q=total_changed_q,
+            reached_c=total_reached_c,
+            withdrawn=sorted(all_withdrawn),
+            newly_eligible=newly_el_final,
             granted=(),
-            expired_eids=sorted(expired_eids),
-            removed_evidence_ts=removed_ts,
-            touched_caps=touched_caps,
+            expired_eids=sorted(all_expired_active_eids),
+            removed_evidence_ts=all_removed_ts,
+            touched_caps=all_touched_caps,
         )
 
     # -------------------------------------------------------------------------
@@ -770,36 +1036,7 @@ class EDAv2Engine:
 
         # Synchronously reap any passively expired evidence before considering restoration.
         self.reap_expired(st, now_ns)
-
-        if not approval.approval_id:
-            raise StaleApprovalError("approval_id must be non-empty")
-        if approval.approval_id in st.consumed_approvals:
-            raise StaleApprovalError(f"Replay detected for approval_id={approval.approval_id!r}")
-        if approval.target_scope != st.target_scope:
-            raise ScopeMismatchError(
-                f"Approval scope {approval.target_scope} does not match engine scope {st.target_scope}"
-            )
-        if now_ns < approval.issued_at_ns or now_ns > approval.expires_at_ns:
-            raise StaleApprovalError(
-                f"Approval {approval.approval_id!r} outside validity window "
-                f"[{approval.issued_at_ns}, {approval.expires_at_ns}] at now_ns={now_ns}"
-            )
-
-        # Verify cryptographic signature if Ed25519 keys are configured on the engine.
-        if self.approver_public_keys:
-            pub = self.approver_public_keys.get(approval.approver_id)
-            if pub is None:
-                raise StaleApprovalError(f"Unknown approver_id={approval.approver_id!r}")
-            try:
-                sig_bytes = bytes.fromhex(approval.signature_hex)
-                pub.verify(sig_bytes, approval.canonical_payload())
-            except (ValueError, InvalidSignature) as exc:
-                raise StaleApprovalError("Invalid Ed25519 signature on RestorationApproval") from exc
-
-        # Validate every requested capability ID strictly BEFORE mutating any state.
-        sorted_caps = sorted(approval.capabilities)
-        for c in sorted_caps:
-            self._validate_capability_id(c)
+        sorted_caps = self._verify_approval_token(st, approval, now_ns)
 
         # Verify post-recovery freshness: an approval issued before a capability's latest
         # eligibility recovery (e.g., signed prior to an outage or mid-dwell flicker) is rejected.
@@ -812,6 +1049,7 @@ class EDAv2Engine:
                         f"predates latest eligibility recovery ({elig_since}) for capability {c}"
                     )
 
+        st.bootstrap_sealed = True
         granted: List[int] = []
         for c in sorted_caps:
             if not st.eligible[c] or st.held_flags[c]:
@@ -852,7 +1090,7 @@ class EDAv2Engine:
         )
 
     # -------------------------------------------------------------------------
-    # T5: Target Scope Rebinding (Commit SHA / Digest / Environment Promotion)
+    # T5: Two-Phase Bridge-Confluent Target Scope Rebinding (Fixes B02 + Cross-Digest Transfer)
     # -------------------------------------------------------------------------
     def rebind_target_scope(
         self,
@@ -865,46 +1103,78 @@ class EDAv2Engine:
         if event_id and event_id in st.processed_events:
             return self._duplicate_receipt(st, event_id, "rebind_target_scope", now_ns)
 
+        # Synchronously purge all TTL-expired records across all scopes first.
+        self.reap_expired(st, now_ns)
+        st.bootstrap_sealed = True
+
+        pre_eligible = list(st.eligible)
         st.target_scope = new_scope
-        changed_eids: List[int] = []
+
+        deactivated_eids: List[int] = []
+        activated_eids: List[int] = []
         for eid, rec in list(st.records.items()):
+            self._ensure_flag_capacity(st, eid)
             was_active = bool(st.active_flags[eid])
             now_active = rec.is_valid_at(now_ns, new_scope)
-            if now_active:
-                st.active_flags[eid] = 1
-                st.active_set.add(eid)
-            else:
+            if was_active and not now_active:
                 st.active_flags[eid] = 0
                 st.active_set.discard(eid)
-            if was_active != now_active:
-                changed_eids.append(eid)
+                deactivated_eids.append(eid)
+            elif (not was_active) and now_active:
+                # Defensive heap invariant check for newly activated scoped records
+                if rec.expires_at_ns is not None:
+                    heapq.heappush(st.expiry_heap, (rec.expires_at_ns, eid))
+                activated_eids.append(eid)
 
+        # Phase 1: Evaluate over bridge intersection V_old ∩ V_new so capabilities bound only
+        # to the old scope/digest lose held authority even if new-scope records were pre-staged.
         (
-            used_fb,
-            fb_reason,
-            cand_q,
-            changed_q,
-            reached_c,
-            withdrawn,
-            newly_el,
-            touched_caps,
-        ) = self._propagate_evidence_delta(st, changed_eids, now_ns)
+            u_fb1,
+            r_fb1,
+            cq1,
+            chq1,
+            rc1,
+            w1,
+            _,
+            t_caps1,
+        ) = self._propagate_evidence_delta(st, deactivated_eids, now_ns)
+
+        # Phase 2: Activate records covering `new_scope` (restores eligibility + starts dwell; never widens held).
+        for eid in activated_eids:
+            st.active_flags[eid] = 1
+            st.active_set.add(eid)
+        (
+            u_fb2,
+            r_fb2,
+            cq2,
+            chq2,
+            rc2,
+            w2,
+            _,
+            t_caps2,
+        ) = self._propagate_evidence_delta(st, activated_eids, now_ns)
+
+        combined_withdrawn = sorted(set(w1) | set(w2))
+        combined_touched = t_caps1 | t_caps2
+        newly_el_final = sorted(
+            c for c in combined_touched if (not pre_eligible[c]) and st.eligible[c]
+        )
 
         return self._finalize_receipt(
             st,
             event_id=event_id or f"rebind_{st.seq + 1}",
             transition_type="rebind_target_scope",
             now_ns=now_ns,
-            used_fallback=used_fb,
-            fallback_reason=fb_reason,
-            cand_q=cand_q,
-            changed_q=changed_q,
-            reached_c=reached_c,
-            withdrawn=withdrawn,
-            newly_eligible=newly_el,
+            used_fallback=(u_fb1 or u_fb2),
+            fallback_reason=r_fb1 or r_fb2,
+            cand_q=cq1 + cq2,
+            changed_q=chq1 + chq2,
+            reached_c=rc1 + rc2,
+            withdrawn=combined_withdrawn,
+            newly_eligible=newly_el_final,
             granted=(),
             expired_eids=(),
-            touched_caps=touched_caps,
+            touched_caps=combined_touched,
         )
 
     # -------------------------------------------------------------------------

@@ -445,14 +445,16 @@ def test_duplicate_idempotency_out_of_order_rejection_and_sqlite_crash_recovery(
     store2.close()
 
 
-def test_long_horizon_randomized_event_sequences_and_opa_cross_validation(tmp_path: Path):
+def test_long_horizon_randomized_event_sequences_and_opa_cross_validation(
+    tmp_path: Path, opa_binary_path: Path
+):
     """Fuzzes 200 multi-step stateful sequences (2,000+ transitions) across all engines + OPA v1.0."""
     rng = random.Random(20261209)
     wl = make_hierarchical_supply_chain_workload(60, rng, max_events=50)
     policy_dict = serialize_policy(wl.obligations, wl.capabilities, dwell_ns=10 * SEC)
 
-    # 1. Cross-language verification against real CNCF Open Policy Agent (`./bin/opa eval` & server)
-    assert OPA_BIN.exists(), f"Expected OPA binary at {OPA_BIN}"
+    # 1. Cross-language verification against real CNCF Open Policy Agent (`opa eval` & server)
+    assert opa_binary_path.exists(), f"Expected OPA binary at {opa_binary_path}"
     rego_file = tmp_path / "oracle.rego"
     rego_file.write_text(compile_policy_to_rego_v1(policy_dict))
 
@@ -460,7 +462,7 @@ def test_long_horizon_randomized_event_sequences_and_opa_cross_validation(tmp_pa
     ivm = CountingIVMBaseline(wl.obligations, wl.capabilities, wl.n_evidence)
     pull = PullMemoizedBaseline(wl.obligations, wl.capabilities, wl.n_evidence)
     full = FullRecomputeBaseline(wl.obligations, wl.capabilities, wl.n_evidence)
-    opa_srv = OPARegoServerBaseline(OPA_BIN)
+    opa_srv = OPARegoServerBaseline(opa_binary_path)
     opa_srv.start()
     try:
         partial_held = {c for c in range(len(wl.capabilities)) if rng.random() < 0.7}
@@ -488,7 +490,7 @@ def test_long_horizon_randomized_event_sequences_and_opa_cross_validation(tmp_pa
 
             if step_i < 5:
                 opa_sup, opa_el, opa_held = evaluate_with_opa_cli(
-                    OPA_BIN, rego_file, set(st.active_set), pre_held
+                    opa_binary_path, rego_file, set(st.active_set), pre_held
                 )
                 assert opa_sup == {q for q, x in enumerate(st.supported) if x}
                 assert opa_el == {c for c, x in enumerate(st.eligible) if x}

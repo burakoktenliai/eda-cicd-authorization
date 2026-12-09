@@ -8,18 +8,21 @@ on:
       scenario_label:
         description: "Control-plane verification label"
         required: false
-        default: "spe-r6-full-lifecycle"
+        default: "spe-r6.1-hardened-lifecycle"
 
 permissions:
   contents: read
 
 jobs:
   build-test-and-attest:
-    name: "1. Build Release Artifact & Conformance Suite"
+    name: "1. Build Release Bundles & 16-Suite Red-Team Conformance"
     runs-on: ubuntu-latest
     outputs:
       commit_sha: ${{ github.sha }}
-      artifact_sha256: ${{ steps.pkg.outputs.sha256 }}
+      candidate_tarball: ${{ steps.pkg.outputs.candidate_tarball }}
+      candidate_sha256: ${{ steps.pkg.outputs.candidate_sha256 }}
+      rollback_tarball: ${{ steps.pkg.outputs.rollback_tarball }}
+      rollback_sha256: ${{ steps.pkg.outputs.rollback_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,39 +32,36 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download official CNCF Open Policy Agent v1.0.0 (linux/amd64)
-        run: |
-          mkdir -p bin
-          curl -fsSL -L -o bin/opa https://openpolicyagent.org/downloads/v1.0.0/opa_linux_amd64_static
-          chmod +x bin/opa
-          ./bin/opa version
-
-      - name: Install dependencies in isolated virtual environment
+      - name: Install isolated Python environment & SHA-256-verified CNCF OPA v1.0.0
         run: |
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install pytest cryptography numpy matplotlib
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/python scripts/ensure_opa.py
 
-      - name: Execute 10-suite adversarial fault-injection & OPA cross-validation tests
-        run: .venv/bin/pytest -v
+      - name: Execute 16-suite adversarial fault-injection, B01-B05 regression & OPA tests
+        run: .venv/bin/pytest -v --require-opa
 
-      - name: Package deterministic release artifact & record SHA-256 digest
+      - name: Package deterministic candidate & LKG rollback release bundles
         id: pkg
         run: |
-          mkdir -p dist_ci
-          tar -czf dist_ci/orders_service_${GITHUB_SHA::12}.tar.gz -C src eda_v2
-          DIGEST="sha256:$(sha256sum dist_ci/orders_service_${GITHUB_SHA::12}.tar.gz | awk '{print $1}')"
-          echo "Built artifact digest: $DIGEST"
-          echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+          .venv/bin/python cicd/package_release_bundles.py dist_ci "${GITHUB_SHA}"
+          .venv/bin/python - <<'PY'
+          import json, os
+          meta = json.loads(open("dist_ci/bundle_digests.json").read())
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              for k in ("candidate_tarball", "candidate_sha256", "rollback_tarball", "rollback_sha256"):
+                  f.write(f"{k}={meta[k]}\n")
+          PY
 
-      - name: Upload built release artifact
+      - name: Upload built candidate & rollback release bundles
         uses: actions/upload-artifact@v4
         with:
-          name: release-bundle-${{ github.run_id }}
+          name: release-bundles-${{ github.run_id }}
           path: dist_ci/
 
   control-plane-gate-verification:
-    name: "2. Live EDA v2 + OPA Sidecar Deployment Gate"
+    name: "2. Live EDA v2 + OPA Sidecar Control-Plane & Upstream Release Gate"
     needs: build-test-and-attest
     runs-on: ubuntu-latest
     outputs:
@@ -77,66 +77,143 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download release artifact & verify upstream SHA-256 provenance binding
+      - name: Download upstream Job 1 release bundles (no tarball rebuild)
         uses: actions/download-artifact@v4
         with:
-          name: release-bundle-${{ github.run_id }}
-          path: dist_verified/
+          name: release-bundles-${{ github.run_id }}
+          path: dist_upstream/
 
-      - name: Verify upstream SHA-256 digest before starting control plane
+      - name: Install runtime & SHA-256-verified OPA v1.0.0 sidecar
         run: |
-          ACTUAL="sha256:$(sha256sum dist_verified/orders_service_${GITHUB_SHA::12}.tar.gz | awk '{print $1}')"
-          EXPECTED="${{ needs.build-test-and-attest.outputs.artifact_sha256 }}"
-          echo "Expected: $EXPECTED | Actual: $ACTUAL"
-          test "$ACTUAL" = "$EXPECTED"
-
-      - name: Install runtime & OPA v1.0.0 sidecar
-        run: |
-          mkdir -p bin
-          curl -fsSL -L -o bin/opa https://openpolicyagent.org/downloads/v1.0.0/opa_linux_amd64_static
-          chmod +x bin/opa
           python -m venv .venv
-          .venv/bin/pip install cryptography numpy
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/python scripts/ensure_opa.py
 
-      - name: Run 9-stage live HTTP Deployment Gate, DSSE, TTL, Flicker & Freeze trace
+      - name: Execute 10-stage live HTTP Deployment Gate on upstream Job 1 artifact
         id: gate
         run: |
-          .venv/bin/python cicd/run_live_cicd_experiment.py cicd_evidence bin/opa
+          .venv/bin/python cicd/run_live_cicd_experiment.py cicd_evidence bin/opa \
+            --upstream-artifact "dist_upstream/${{ needs.build-test-and-attest.outputs.candidate_tarball }}" \
+            --expected-sha256 "${{ needs.build-test-and-attest.outputs.candidate_sha256 }}" \
+            --rollback-artifact "dist_upstream/${{ needs.build-test-and-attest.outputs.rollback_tarball }}" \
+            --expected-rollback-sha256 "${{ needs.build-test-and-attest.outputs.rollback_sha256 }}"
           .venv/bin/python - <<'PY'
           import json, os
           rep = json.loads(open("cicd_evidence/cicd_live_run_report.json").read())
-          s8 = next(s for s in rep["stages"] if s["stage"] == 8)
-          rb_ok = "emergency_rollback" in s8["held"]
-          prod_blocked = "deploy_production" not in s8["held"]
+          assert rep["upstream_artifact_reused_directly"] is True
+          s9 = next(s for s in rep["stages"] if s["stage"] == 9)
+          rb_ok = "emergency_rollback" in s9["held"]
+          prod_blocked = "deploy_production" not in s9["held"]
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"rollback_preserved={'true' if rb_ok else 'false'}\n")
               f.write(f"prod_blocked_during_freeze={'true' if prod_blocked else 'false'}\n")
               f.write(f"final_ledger_sha256={rep['final_ledger_sha256']}\n")
           PY
 
-      - name: Upload SQLite WAL state store & SHA-256 hash-chained audit ledger
+      - name: Upload persisted SQLite WAL state store, keyrings & SHA-256 audit ledger
         uses: actions/upload-artifact@v4
         with:
           name: eda-control-plane-ledger-${{ github.run_id }}
-          path: cicd_evidence/
+          path: |
+            cicd_evidence/cicd_control_plane.sqlite3
+            cicd_evidence/public_keyrings.json
+            cicd_evidence/cicd_live_run_report.json
+            cicd_evidence/cicd_audit_ledger.json
+            cicd_evidence/cicd_live_summary.md
 
   protective-rollback-gate-enforced:
-    name: "3a. Authorized Emergency Rollback (Preserved Under Freeze)"
+    name: "3a. Rehydrated Gate Executes Authorized Emergency Rollback Under Freeze"
     needs: [build-test-and-attest, control-plane-gate-verification]
     if: needs.control-plane-gate-verification.outputs.rollback_preserved == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Execute authorized protective rollback action
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download upstream release bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundles-${{ github.run_id }}
+          path: downloaded_bundles/
+
+      - name: Download persisted SQLite WAL gate state & keyrings
+        uses: actions/download-artifact@v4
+        with:
+          name: eda-control-plane-ledger-${{ github.run_id }}
+          path: downloaded_ledger/
+
+      - name: Boot rehydrated SQLite WAL + OPA gate & execute atomic symlink rollback to v1.0.0-lkg
         run: |
-          echo "Authorized by EDA v2 Ledger Tip: ${{ needs.control-plane-gate-verification.outputs.final_ledger_sha256 }}"
-          echo "Protective capability emergency_rollback remained HELD and EXECUTABLE during active deployment freeze."
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/python scripts/ensure_opa.py
+          .venv/bin/python cicd/execute_gated_release_action.py \
+            --capability emergency_rollback \
+            --gate-db "downloaded_ledger/cicd_control_plane.sqlite3" \
+            --keyrings "downloaded_ledger/public_keyrings.json" \
+            --seed-tarball "downloaded_bundles/${{ needs.build-test-and-attest.outputs.candidate_tarball }}" \
+            --seed-sha256 "${{ needs.build-test-and-attest.outputs.candidate_sha256 }}" \
+            --target-tarball "downloaded_bundles/${{ needs.build-test-and-attest.outputs.rollback_tarball }}" \
+            --target-sha256 "${{ needs.build-test-and-attest.outputs.rollback_sha256 }}" \
+            --deploy-root /tmp/eda_job3a_deploy_root \
+            --expect-allowed true \
+            --receipt-out downstream_receipts/job3a_rollback_execution_receipt.json
+
+      - name: Upload verified emergency rollback execution receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: downstream-rollback-receipt-${{ github.run_id }}
+          path: downstream_receipts/
 
   production-deploy-blocked-under-freeze:
-    name: "3b. Fail-Closed Production Deployment Gate Verification"
+    name: "3b. Rehydrated Gate Blocks Candidate Production Deploy Under Freeze"
     needs: [build-test-and-attest, control-plane-gate-verification]
     runs-on: ubuntu-latest
     steps:
-      - name: Confirm production deployment was fail-closed under freeze/quorum loss
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download upstream release bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundles-${{ github.run_id }}
+          path: downloaded_bundles/
+
+      - name: Download persisted SQLite WAL gate state & keyrings
+        uses: actions/download-artifact@v4
+        with:
+          name: eda-control-plane-ledger-${{ github.run_id }}
+          path: downloaded_ledger/
+
+      - name: Boot rehydrated SQLite WAL + OPA gate & verify candidate deploy fails closed (403)
         run: |
-          test "${{ needs.control-plane-gate-verification.outputs.prod_blocked_during_freeze }}" = "true"
-          echo "Verified fail-closed denial of deploy_production while preserving unrelated protective capabilities."
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+          .venv/bin/python scripts/ensure_opa.py
+          .venv/bin/python cicd/execute_gated_release_action.py \
+            --capability deploy_production \
+            --gate-db "downloaded_ledger/cicd_control_plane.sqlite3" \
+            --keyrings "downloaded_ledger/public_keyrings.json" \
+            --seed-tarball "downloaded_bundles/${{ needs.build-test-and-attest.outputs.rollback_tarball }}" \
+            --seed-sha256 "${{ needs.build-test-and-attest.outputs.rollback_sha256 }}" \
+            --target-tarball "downloaded_bundles/${{ needs.build-test-and-attest.outputs.candidate_tarball }}" \
+            --target-sha256 "${{ needs.build-test-and-attest.outputs.candidate_sha256 }}" \
+            --deploy-root /tmp/eda_job3b_deploy_root \
+            --expect-allowed false \
+            --receipt-out downstream_receipts/job3b_blocked_deploy_receipt.json
+
+      - name: Upload verified fail-closed deploy denial receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: downstream-blocked-deploy-receipt-${{ github.run_id }}
+          path: downstream_receipts/

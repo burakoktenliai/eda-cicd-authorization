@@ -1,8 +1,9 @@
-"""Transactional SQLite WAL state store for crash-safe persistence in EDA v2.
+"""Transactional SQLite WAL state store for crash-safe persistence in EDA v2 (R6.1).
 
-Persists active evidence metadata, causal source timestamps, capability held state,
-continuous dwell eligibility timestamps (`eligible_since_ns`), consumed event IDs,
-consumed restoration approval nonces, and the SHA-256 hash-chained audit ledger.
+Persists active evidence metadata, revocation/expiry tombstones, causal source timestamps,
+one-time bootstrap seal state (`bootstrap_sealed`), capability held state, continuous dwell
+eligibility timestamps (`eligible_since_ns`), consumed event IDs, consumed restoration
+approval nonces, and the SHA-256 hash-chained audit ledger.
 """
 from __future__ import annotations
 
@@ -102,6 +103,7 @@ class SQLiteStateStore:
         eligible_since_ns: List[Optional[int]],
         processed_events: Dict[str, Tuple[int, int]],
         consumed_approvals: Dict[str, Tuple[str, int, Tuple[int, ...]]],
+        bootstrap_sealed: bool = False,
     ) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -112,6 +114,7 @@ class SQLiteStateStore:
                     ("target_scope", json.dumps(target_scope.to_dict(), sort_keys=True)),
                     ("seq", str(seq)),
                     ("last_ledger_hash", last_ledger_hash),
+                    ("bootstrap_sealed", "1" if bootstrap_sealed else "0"),
                 ],
             )
             self._conn.execute("DELETE FROM evidence_records")
@@ -176,6 +179,25 @@ class SQLiteStateStore:
             self._conn.execute("ROLLBACK")
             raise
 
+    def persist_tombstones_only(self, removed_evidence_ts: Dict[int, int]) -> None:
+        if not removed_evidence_ts:
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            for eid, ts_ns in removed_evidence_ts.items():
+                self._conn.execute(
+                    """INSERT OR REPLACE INTO evidence_records(
+                        evidence_id, kind, pipeline_id, environment, commit_sha,
+                        artifact_digest, issued_at_ns, expires_at_ns, source_ts_ns,
+                        payload_digest, is_present
+                    ) VALUES (?, 'tombstone', '*', '*', '*', '*', 0, NULL, ?, '', 0)""",
+                    (eid, ts_ns),
+                )
+            self._conn.execute("COMMIT")
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
     def commit_transition_delta(
         self,
         *,
@@ -189,6 +211,7 @@ class SQLiteStateStore:
         eligible_since_ns: List[Optional[int]],
         receipt: TransitionReceipt,
         consumed_approval: Optional[Tuple[str, str, int, Tuple[int, ...]]] = None,
+        bootstrap_sealed: bool = False,
     ) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -199,6 +222,7 @@ class SQLiteStateStore:
                     ("target_scope", json.dumps(target_scope.to_dict(), sort_keys=True)),
                     ("seq", str(seq)),
                     ("last_ledger_hash", last_ledger_hash),
+                    ("bootstrap_sealed", "1" if bootstrap_sealed else "0"),
                 ],
             )
             for r in upserted_records:
@@ -238,10 +262,11 @@ class SQLiteStateStore:
                     (cid, 1 if cid in held else 0, eligible_since_ns[cid]),
                 )
             if not receipt.duplicate_ignored:
-                self._conn.execute(
-                    "INSERT OR REPLACE INTO processed_events(event_id, seq, processed_at_ns) VALUES (?, ?, ?)",
-                    (receipt.event_id, receipt.seq, receipt.timestamp_ns),
-                )
+                if receipt.event_id:
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO processed_events(event_id, seq, processed_at_ns) VALUES (?, ?, ?)",
+                        (receipt.event_id, receipt.seq, receipt.timestamp_ns),
+                    )
                 self._conn.execute(
                     """INSERT INTO audit_ledger(
                         seq, event_id, transition_type, timestamp_ns, receipt_json, ledger_hash
@@ -273,6 +298,7 @@ class SQLiteStateStore:
         target_scope = ArtifactScope.from_dict(json.loads(meta["target_scope"]))
         seq = int(meta["seq"])
         last_ledger_hash = meta["last_ledger_hash"]
+        bootstrap_sealed = meta.get("bootstrap_sealed", "0") == "1"
 
         records: Dict[int, EvidenceRecord] = {}
         latest_source_ts: Dict[int, int] = {}
@@ -319,6 +345,7 @@ class SQLiteStateStore:
             "target_scope": target_scope,
             "seq": seq,
             "last_ledger_hash": last_ledger_hash,
+            "bootstrap_sealed": bootstrap_sealed,
             "records": records,
             "latest_source_ts": latest_source_ts,
             "held": held,

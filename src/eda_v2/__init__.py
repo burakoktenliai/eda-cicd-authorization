@@ -1,8 +1,17 @@
 """EDA v2 package exports."""
+from .attestation import (
+    AttestationRoleAuthorizationError,
+    AttestationVerificationError,
+    DSSEAttestationVerifier,
+    SignerRoleBinding,
+    create_signed_dsse_statement,
+)
 from .engine import EDAv2Engine, EngineState
 from .model import (
     ArtifactScope,
+    BootstrapAlreadySealedError,
     CapabilitySpec,
+    CausalConflictError,
     EngineError,
     EvidenceRecord,
     GLOBAL_WILDCARD_SCOPE,
@@ -21,7 +30,12 @@ from .persistence import SQLiteStateStore
 
 __all__ = [
     "ArtifactScope",
+    "AttestationRoleAuthorizationError",
+    "AttestationVerificationError",
+    "BootstrapAlreadySealedError",
     "CapabilitySpec",
+    "CausalConflictError",
+    "DSSEAttestationVerifier",
     "EDAv2Engine",
     "EngineError",
     "EngineState",
@@ -35,7 +49,9 @@ __all__ = [
     "RuleKind",
     "SQLiteStateStore",
     "ScopeMismatchError",
+    "SignerRoleBinding",
     "StaleApprovalError",
     "TransitionReceipt",
     "WitnessClause",
+    "create_signed_dsse_statement",
 ]
