@@ -1,0 +1,40 @@
+{
+  "title": "Incremental Evidence-Dependent Authorization for Software Delivery Pipelines: Reference Engine v2, Comparative Baselines, and Live CI/CD Reproducibility Artifact",
+  "upload_type": "software",
+  "version": "2.0.0",
+  "publication_date": "2026-12-09",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Oktenli, Burak",
+      "affiliation": "Master of Professional Studies in Applied Intelligence (in progress), School of Continuing Studies, Georgetown University, Washington, DC, United States of America",
+      "orcid": "0009-0001-8573-1667"
+    }
+  ],
+  "description": "Version 2.0.0 research artifact supporting the Software: Practice and Experience major revision of 'Incremental Evidence-Dependent Authorization for Software Delivery Pipelines: Design, Implementation, and Scaling Evaluation'. Includes the 6-transition EDA v2 engine (scoped artifacts, passive wall-clock TTL min-heap, positive/negative DNF, k-of-n reviewer quorums, continuous dwell with mid-dwell flicker reset, Ed25519-signed scope-bound restoration approvals, and SQLite WAL persistence), HTTP/Webhook CI/CD Deployment Gate with CNCF Open Policy Agent (v1.0.0) sidecar co-verification, clean-room independent specification oracle, fault-injection suite, comparative benchmarks (Counting-IVM, Pull Memoization, Full Recomputation, OPA v1.0.0) across sparse, 4-tier supply-chain, and Zipf power-law topologies, 9-point sharing crossover sweep, and live GitHub Actions execution records.",
+  "keywords": [
+    "software delivery pipelines",
+    "incremental authorization",
+    "selective revocation",
+    "CI/CD security",
+    "Open Policy Agent",
+    "in-toto DSSE",
+    "software supply chain",
+    "incremental view maintenance"
+  ],
+  "related_identifiers": [
+    {
+      "scheme": "doi",
+      "identifier": "10.5281/zenodo.22882539",
+      "relation": "isNewVersionOf",
+      "resource_type": "software"
+    },
+    {
+      "scheme": "url",
+      "identifier": "https://github.com/burakoktenliai/eda-cicd-authorization",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ]
+}

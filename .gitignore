@@ -10,4 +10,7 @@ r5_baseline/
 dist/
 dist_ci/
 dist_verified/
+manuscript/
+results/github_actions_live/release-bundle-*/
+results/github_actions_live/github_actions_full.log
 .DS_Store
