@@ -1,0 +1,7 @@
+{
+  "candidate_sha256": "sha256:f3ccc377ae0aabac86637e2cadce0973337c8eb2191e4cdc54b0f5a2e92d72ef",
+  "candidate_tarball": "orders_service_823f1e6b961e.tar.gz",
+  "commit_sha": "823f1e6b961e50a9388cd8811abe60af45d9e3f8",
+  "rollback_sha256": "sha256:1fe0eef77be48dbd557816290ffbf19ff8b567f76f51e67f1c6d3c7e2b92d2a8",
+  "rollback_tarball": "orders_service_v1_lkg_baseline.tar.gz"
+}

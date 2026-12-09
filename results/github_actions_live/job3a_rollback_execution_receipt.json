@@ -1,0 +1,24 @@
+{
+  "active_release_after": {
+    "active_version": "1.0.0-lkg",
+    "commit_sha": "baseline_lkg_v1",
+    "healthy": true,
+    "service": "orders-service"
+  },
+  "capability": "emergency_rollback",
+  "deployment_executed": true,
+  "gate_decision": {
+    "allowed": true,
+    "capability": "emergency_rollback",
+    "gate_evaluation_us": 7.87,
+    "held_capabilities": [
+      "observe_telemetry",
+      "emergency_rollback"
+    ],
+    "ledger_hash": "9ef45688e58c22fdeb556b3fa3a36e060da38346e2f15e50f7a604e174b97606",
+    "reason": "authorized",
+    "seq": 17
+  },
+  "http_status": 200,
+  "seed_active_version": "2.0.0-823f1e6b961e"
+}
