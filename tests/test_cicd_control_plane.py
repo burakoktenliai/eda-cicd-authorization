@@ -22,6 +22,7 @@ from eda_v2.cicd_gate import (  # noqa: E402
     CICDControlPlaneService,
     CICDGateHTTPServer,
     EVIDENCE_CHANNELS,
+    ManualTestClock,
     PRED_INCIDENT_BLOCKER,
     PRED_SLSA_PROVENANCE,
     PRED_VULN_SCAN,
@@ -121,6 +122,7 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
     wildcard_org = ArtifactScope("*", "*", "*", "*")
     prod_env_scope = ArtifactScope("orders-service", "production", "*", "*")
 
+    clock = ManualTestClock(1 * SEC)
     db_path = tmp_path / "control_plane.sqlite3"
     svc = CICDControlPlaneService(
         db_path=db_path,
@@ -129,6 +131,7 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         approver_public_keys=approvers,
         dwell_ns=30 * SEC,
         opa_binary=opa_binary_path,
+        clock_fn=clock,
     )
     srv = CICDGateHTTPServer(svc)
     srv.start()
@@ -151,11 +154,12 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         c_forge, _ = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": forged_env, "event_id": "ev_forged", "now_ns": 1 * SEC},
+            {"envelope": forged_env, "event_id": "ev_forged"},
         )
         assert c_forge == 401
 
         # 2. Ingest all 9 role-bound DSSE attestations (strictly non-widening!)
+        clock.set_to(2 * SEC)
         bootstrap_specs = [
             ("org-root-ca", org_ca_key, "org_signing_root_ca", wildcard_org, None),
             ("org-root-ca", org_ca_key, "base_container_image", prod_env_scope, None),
@@ -184,20 +188,19 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
                 {
                     "envelope": env,
                     "event_id": f"boot_{idx}",
-                    "now_ns": 2 * SEC,
                 },
             )
             assert c_ing == 200
             assert res_ing["receipt"]["granted_capabilities"] == []
 
         # Before one-time bootstrap transaction, deploy_production is eligible_but_unrestored!
+        clock.set_to(3 * SEC)
         c_pre, r_pre = _http_post(
             srv.base_url,
             "/v1/authorize",
             {
                 "capability": "deploy_production",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 3 * SEC,
             },
         )
         assert c_pre == 403 and r_pre["reason"] == "eligible_but_unrestored"
@@ -216,7 +219,7 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         c_boot, r_boot = _http_post(
             srv.base_url,
             "/v1/bootstrap/initialize",
-            {"approval": boot_app, "event_id": "genesis_boot_tx", "now_ns": 3 * SEC},
+            {"approval": boot_app, "event_id": "genesis_boot_tx"},
         )
         assert c_boot == 200 and r_boot["bootstrap_sealed"] is True
         assert set(r_boot["granted_capabilities"]) == {
@@ -226,25 +229,25 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         }
 
         # At t=10s, all 4 capabilities are authorized
+        clock.set_to(10 * SEC)
         c_auth, r_auth = _http_post(
             srv.base_url,
             "/v1/authorize",
             {
                 "capability": "deploy_production",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 10 * SEC,
             },
         )
         assert c_auth == 200 and r_auth["allowed"]
 
         # 3. Passive TTL expiry at t=61s (zero push webhook!) blocks deploy_production
+        clock.set_to(61 * SEC)
         c_exp, r_exp = _http_post(
             srv.base_url,
             "/v1/authorize",
             {
                 "capability": "deploy_production",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 61 * SEC,
             },
         )
         assert c_exp == 403 and r_exp["reason"] == "ineligible"
@@ -255,6 +258,7 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         }
 
         # 4. Fresh signed Trivy scan arrives at t=65s: eligibility recovers, but gate STILL blocks!
+        clock.set_to(65 * SEC)
         fresh_scan = create_signed_dsse_statement(
             key_id="trivy-scanner",
             private_key=sec_key,
@@ -268,20 +272,21 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": fresh_scan, "event_id": "scan_refresh_65", "now_ns": 65 * SEC},
+            {"envelope": fresh_scan, "event_id": "scan_refresh_65"},
         )
+        clock.set_to(70 * SEC)
         c_unrest, r_unrest = _http_post(
             srv.base_url,
             "/v1/authorize",
             {
                 "capability": "deploy_production",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 70 * SEC,
             },
         )
         assert c_unrest == 403 and r_unrest["reason"] == "eligible_but_unrestored"
 
         # 5. Signed Ed25519 RestorationApproval after 30s dwell (at t=96s) restores deploy_production!
+        clock.set_to(96 * SEC)
         rest_app = _sign_approval(
             approver_key,
             approval_id="rel_restore_001",
@@ -297,13 +302,13 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
             "/v1/permissions/restore",
             {
                 "event_id": "ev_rest_001",
-                "now_ns": 96 * SEC,
                 "approval": rest_app,
             },
         )
         assert c_rest == 200 and r_rest["granted_capabilities"] == ["deploy_production"]
 
         # 6. Incident Deployment Freeze signed by authorized incident-commander arrives at t=110s
+        clock.set_to(110 * SEC)
         freeze_env = create_signed_dsse_statement(
             key_id="incident-commander",
             private_key=incident_key,
@@ -316,15 +321,15 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
         _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": freeze_env, "event_id": "incident_freeze_110", "now_ns": 110 * SEC},
+            {"envelope": freeze_env, "event_id": "incident_freeze_110"},
         )
+        clock.set_to(111 * SEC)
         c_dep_frz, _ = _http_post(
             srv.base_url,
             "/v1/authorize",
             {
                 "capability": "deploy_production",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 111 * SEC,
             },
         )
         c_rb_frz, r_rb_frz = _http_post(
@@ -333,13 +338,14 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
             {
                 "capability": "emergency_rollback",
                 "requested_scope": target_scope.to_dict(),
-                "now_ns": 111 * SEC,
             },
         )
         assert c_dep_frz == 403
         assert c_rb_frz == 200 and r_rb_frz["allowed"]
 
         # 7. Concurrent multi-threaded authorization checks under RLock serialization
+        clock.set_to(112 * SEC)
+
         def worker(i: int) -> int:
             status, _ = _http_post(
                 srv.base_url,
@@ -347,7 +353,6 @@ def test_http_cicd_gate_end_to_end_lifecycle_with_opa_sidecar(
                 {
                     "capability": "emergency_rollback" if i % 2 == 0 else "deploy_production",
                     "requested_scope": target_scope.to_dict(),
-                    "now_ns": (112 + i) * SEC,
                 },
             )
             return status

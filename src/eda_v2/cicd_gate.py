@@ -35,8 +35,10 @@ from .model import (
     CapabilitySpec,
     CausalConflictError,
     EngineError,
+    FutureDatedEvidenceError,
     GLOBAL_WILDCARD_SCOPE,
     InvalidCapabilityError,
+    NonMonotonicTimeError,
     ObligationSpec,
     OutOfOrderEventError,
     RestorationApproval,
@@ -45,6 +47,27 @@ from .model import (
     WitnessClause,
 )
 from .persistence import SQLiteStateStore
+
+
+class ManualTestClock:
+    """Monotonic server-side test clock for deterministic unit tests (never exposed to HTTP callers)."""
+
+    def __init__(self, initial_ns: int = 0):
+        self._lock = threading.Lock()
+        self._now_ns = int(initial_ns)
+
+    def __call__(self) -> int:
+        with self._lock:
+            return self._now_ns
+
+    def set_to(self, new_now_ns: int) -> int:
+        with self._lock:
+            if new_now_ns < self._now_ns:
+                raise NonMonotonicTimeError(
+                    f"ManualTestClock cannot regress: {new_now_ns} < {self._now_ns}"
+                )
+            self._now_ns = int(new_now_ns)
+            return self._now_ns
 
 
 # Canonical in-toto Predicate Type URIs
@@ -301,6 +324,7 @@ class CICDControlPlaneService:
         role_bindings: Mapping[str, SignerRoleBinding],
         approver_public_keys: Mapping[str, Ed25519PublicKey],
         dwell_ns: int = 5_000_000_000,
+        max_future_skew_ns: int = 0,
         opa_binary: Optional[str | Path] = None,
         initial_held_names: Sequence[str] = ("observe_telemetry",),
         clock_fn=time.time_ns,
@@ -317,6 +341,7 @@ class CICDControlPlaneService:
             obs,
             caps,
             dwell_ns=dwell_ns,
+            max_future_skew_ns=max_future_skew_ns,
             max_evidence_id_hint=max(EVIDENCE_CHANNELS.values()),
             store=self.store,
             approver_public_keys=approver_public_keys,
@@ -356,8 +381,8 @@ class CICDControlPlaneService:
                 self.opa_sidecar = None
             self.store.close()
 
-    def _now(self, override_ns: Optional[int]) -> int:
-        return int(self._clock_fn() if override_ns is None else override_ns)
+    def _trusted_now(self) -> int:
+        return int(self._clock_fn())
 
     def _parse_approval_dict(self, approval_dict: dict) -> RestorationApproval:
         cap_ids = []
@@ -380,49 +405,51 @@ class CICDControlPlaneService:
             signature_hex=str(approval_dict.get("signature_hex", "")),
         )
 
-    def snapshot_dict(self, now_ns: Optional[int] = None) -> dict:
+    def _snapshot_at(self, ts: int) -> dict:
+        seq_before = self.state.seq
+        self.engine.reap_expired(self.state, ts)
+        if self.opa_sidecar is not None and self.state.seq != seq_before:
+            self._sync_opa_full()
+        return {
+            "seq": self.state.seq,
+            "bootstrap_sealed": self.state.bootstrap_sealed,
+            "last_observed_now_ns": self.state.last_observed_now_ns,
+            "target_scope": self.state.target_scope.to_dict(),
+            "active_evidence": sorted(self.state.active_set),
+            "supported_obligations": [
+                self.engine.obligations[q].name
+                for q, ok in enumerate(self.state.supported)
+                if ok
+            ],
+            "eligible_capabilities": [
+                CAPABILITY_NAMES[c]
+                for c, ok in enumerate(self.state.eligible)
+                if ok
+            ],
+            "held_capabilities": [
+                CAPABILITY_NAMES[c] for c in sorted(self.state.held)
+            ],
+            "eligible_since_ns": {
+                CAPABILITY_NAMES[c]: self.state.eligible_since_ns[c]
+                for c in range(len(CAPABILITY_NAMES))
+            },
+            "last_ledger_hash": self.state.last_ledger_hash,
+            "opa_sidecar_active": self.opa_sidecar is not None,
+        }
+
+    def snapshot_dict(self) -> dict:
         with self._lock:
-            ts = self._now(now_ns)
-            seq_before = self.state.seq
-            self.engine.reap_expired(self.state, ts)
-            if self.opa_sidecar is not None and self.state.seq != seq_before:
-                self._sync_opa_full()
-            return {
-                "seq": self.state.seq,
-                "bootstrap_sealed": self.state.bootstrap_sealed,
-                "target_scope": self.state.target_scope.to_dict(),
-                "active_evidence": sorted(self.state.active_set),
-                "supported_obligations": [
-                    self.engine.obligations[q].name
-                    for q, ok in enumerate(self.state.supported)
-                    if ok
-                ],
-                "eligible_capabilities": [
-                    CAPABILITY_NAMES[c]
-                    for c, ok in enumerate(self.state.eligible)
-                    if ok
-                ],
-                "held_capabilities": [
-                    CAPABILITY_NAMES[c] for c in sorted(self.state.held)
-                ],
-                "eligible_since_ns": {
-                    CAPABILITY_NAMES[c]: self.state.eligible_since_ns[c]
-                    for c in range(len(CAPABILITY_NAMES))
-                },
-                "last_ledger_hash": self.state.last_ledger_hash,
-                "opa_sidecar_active": self.opa_sidecar is not None,
-            }
+            return self._snapshot_at(self._trusted_now())
 
     def ingest_dsse_attestation(
         self,
         envelope: dict,
         *,
         event_id: str,
-        now_ns: Optional[int] = None,
     ) -> dict:
-        """Verify DSSEv1 signature + role binding and ingest evidence (strictly non-widening)."""
+        """Verify DSSEv1 signature + role binding and ingest evidence using trusted service clock."""
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             rec = self.verifier.verify_and_extract(envelope)
             if rec.evidence_id in ARTIFACT_BOUND_CHANNELS and (
                 rec.scope.commit_sha == "*" or rec.scope.artifact_digest == "*"
@@ -443,7 +470,7 @@ class CICDControlPlaneService:
                 "evidence_kind": rec.kind,
                 "engine_time_us": dt_us,
                 "receipt": receipt.to_dict(),
-                "state": self.snapshot_dict(ts),
+                "state": self._snapshot_at(ts),
             }
 
     def initialize_bootstrap(
@@ -451,11 +478,10 @@ class CICDControlPlaneService:
         approval_dict: dict,
         *,
         event_id: str = "bootstrap_initialize",
-        now_ns: Optional[int] = None,
     ) -> dict:
         """Execute the single-use, cryptographically signed genesis bootstrap grant transaction."""
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             approval = self._parse_approval_dict(approval_dict)
             t0 = time.perf_counter_ns()
             receipt = self.engine.initialize_bootstrap(
@@ -475,7 +501,7 @@ class CICDControlPlaneService:
                 ],
                 "engine_time_us": dt_us,
                 "receipt": receipt.to_dict(),
-                "state": self.snapshot_dict(ts),
+                "state": self._snapshot_at(ts),
             }
 
     def revoke_evidence(
@@ -484,10 +510,9 @@ class CICDControlPlaneService:
         *,
         event_id: str,
         source_ts_ns: Optional[int] = None,
-        now_ns: Optional[int] = None,
     ) -> dict:
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             seq_before = self.state.seq
             t0 = time.perf_counter_ns()
             receipt = self.engine.invalidate_evidence(
@@ -500,7 +525,6 @@ class CICDControlPlaneService:
             dt_us = round((time.perf_counter_ns() - t0) / 1000.0, 2)
             opa_co_verified = False
             if self.opa_sidecar is not None and not receipt.duplicate_ignored:
-                # If a pre-check TTL reap also occurred before revocation, sync full state first
                 if self.state.seq - seq_before > 1:
                     self._sync_opa_full()
                 else:
@@ -514,7 +538,7 @@ class CICDControlPlaneService:
                 "opa_sidecar_co_verified": opa_co_verified,
                 "engine_time_us": dt_us,
                 "receipt": receipt.to_dict(),
-                "state": self.snapshot_dict(ts),
+                "state": self._snapshot_at(ts),
             }
 
     def restore_permissions(
@@ -522,10 +546,9 @@ class CICDControlPlaneService:
         approval_dict: dict,
         *,
         event_id: str = "",
-        now_ns: Optional[int] = None,
     ) -> dict:
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             approval = self._parse_approval_dict(approval_dict)
             receipt = self.engine.explicit_restore(
                 self.state, approval, now_ns=ts, event_id=event_id
@@ -538,7 +561,7 @@ class CICDControlPlaneService:
                     CAPABILITY_NAMES[c] for c in receipt.granted_capabilities
                 ],
                 "receipt": receipt.to_dict(),
-                "state": self.snapshot_dict(ts),
+                "state": self._snapshot_at(ts),
             }
 
     def rebind_scope(
@@ -546,10 +569,9 @@ class CICDControlPlaneService:
         new_scope_dict: dict,
         *,
         event_id: str = "",
-        now_ns: Optional[int] = None,
     ) -> dict:
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             new_scope = ArtifactScope.from_dict(new_scope_dict)
             receipt = self.engine.rebind_target_scope(
                 self.state, new_scope, now_ns=ts, event_id=event_id
@@ -559,18 +581,16 @@ class CICDControlPlaneService:
             return {
                 "status": "scope_rebound",
                 "receipt": receipt.to_dict(),
-                "state": self.snapshot_dict(ts),
+                "state": self._snapshot_at(ts),
             }
 
     def check_authorization(
         self,
         capability: str | int,
         requested_scope_dict: dict,
-        *,
-        now_ns: Optional[int] = None,
     ) -> dict:
         with self._lock:
-            ts = self._now(now_ns)
+            ts = self._trusted_now()
             if isinstance(capability, str):
                 if capability not in CAPABILITY_INDEX:
                     raise InvalidCapabilityError(f"Unknown capability {capability!r}")
@@ -606,7 +626,11 @@ class _HighBacklogThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class CICDGateHTTPServer:
-    """Embedded HTTP control-plane server exposing JSON endpoints for CI/CD workflows."""
+    """Embedded HTTP control-plane server exposing JSON endpoints for CI/CD workflows.
+
+    Security boundary (B08): Caller-supplied `now_ns` fields in HTTP payloads are never
+    honored; all time-dependent checks use the service's trusted internal clock exclusively.
+    """
 
     def __init__(self, service: CICDControlPlaneService, host: str = "127.0.0.1", port: int = 0):
         self.service = service
@@ -664,7 +688,6 @@ class CICDGateHTTPServer:
             def do_POST(self):
                 try:
                     body = self._read_json()
-                    now_ns = body.get("now_ns")
                     if self.path == "/v1/attestations/ingest":
                         if "grant_initial_if_bootstrap" in body:
                             raise ValueError(
@@ -674,14 +697,12 @@ class CICDGateHTTPServer:
                         out = svc.ingest_dsse_attestation(
                             body["envelope"],
                             event_id=str(body.get("event_id", "")),
-                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/bootstrap/initialize":
                         out = svc.initialize_bootstrap(
                             body["approval"],
                             event_id=str(body.get("event_id", "bootstrap_initialize")),
-                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/evidence/revoke":
@@ -689,28 +710,24 @@ class CICDGateHTTPServer:
                             body["evidence_ids"],
                             event_id=str(body.get("event_id", "")),
                             source_ts_ns=body.get("source_ts_ns"),
-                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/permissions/restore":
                         out = svc.restore_permissions(
                             body["approval"],
                             event_id=str(body.get("event_id", "")),
-                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/scope/rebind":
                         out = svc.rebind_scope(
                             body["new_scope"],
                             event_id=str(body.get("event_id", "")),
-                            now_ns=now_ns,
                         )
                         self._send_json(HTTPStatus.OK, out)
                     elif self.path == "/v1/authorize":
                         out = svc.check_authorization(
                             body["capability"],
                             body["requested_scope"],
-                            now_ns=now_ns,
                         )
                         code = HTTPStatus.OK if out["allowed"] else HTTPStatus.FORBIDDEN
                         self._send_json(code, out)
@@ -732,6 +749,8 @@ class CICDGateHTTPServer:
                     OutOfOrderEventError,
                     CausalConflictError,
                     BootstrapAlreadySealedError,
+                    FutureDatedEvidenceError,
+                    NonMonotonicTimeError,
                 ) as exc:
                     self._send_json(
                         HTTPStatus.CONFLICT,

@@ -104,6 +104,7 @@ class SQLiteStateStore:
         processed_events: Dict[str, Tuple[int, int]],
         consumed_approvals: Dict[str, Tuple[str, int, Tuple[int, ...]]],
         bootstrap_sealed: bool = False,
+        last_observed_now_ns: int = 0,
     ) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -115,6 +116,7 @@ class SQLiteStateStore:
                     ("seq", str(seq)),
                     ("last_ledger_hash", last_ledger_hash),
                     ("bootstrap_sealed", "1" if bootstrap_sealed else "0"),
+                    ("last_observed_now_ns", str(int(last_observed_now_ns))),
                 ],
             )
             self._conn.execute("DELETE FROM evidence_records")
@@ -162,14 +164,17 @@ class SQLiteStateStore:
                 cap_rows,
             )
 
+            self._conn.execute("DELETE FROM audit_ledger WHERE seq > ?", (seq,))
+            self._conn.execute("DELETE FROM processed_events")
             for ev_id, (ev_seq, ts_ns) in processed_events.items():
                 self._conn.execute(
-                    "INSERT OR IGNORE INTO processed_events(event_id, seq, processed_at_ns) VALUES (?, ?, ?)",
+                    "INSERT INTO processed_events(event_id, seq, processed_at_ns) VALUES (?, ?, ?)",
                     (ev_id, ev_seq, ts_ns),
                 )
+            self._conn.execute("DELETE FROM consumed_approvals")
             for app_id, (approver, ts_ns, caps) in consumed_approvals.items():
                 self._conn.execute(
-                    """INSERT OR IGNORE INTO consumed_approvals(
+                    """INSERT INTO consumed_approvals(
                         approval_id, approver_id, consumed_at_ns, capabilities_json
                     ) VALUES (?, ?, ?, ?)""",
                     (app_id, approver, ts_ns, json.dumps(list(caps))),
@@ -212,6 +217,7 @@ class SQLiteStateStore:
         receipt: TransitionReceipt,
         consumed_approval: Optional[Tuple[str, str, int, Tuple[int, ...]]] = None,
         bootstrap_sealed: bool = False,
+        last_observed_now_ns: int = 0,
     ) -> None:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -223,6 +229,7 @@ class SQLiteStateStore:
                     ("seq", str(seq)),
                     ("last_ledger_hash", last_ledger_hash),
                     ("bootstrap_sealed", "1" if bootstrap_sealed else "0"),
+                    ("last_observed_now_ns", str(int(last_observed_now_ns))),
                 ],
             )
             for r in upserted_records:
@@ -299,6 +306,7 @@ class SQLiteStateStore:
         seq = int(meta["seq"])
         last_ledger_hash = meta["last_ledger_hash"]
         bootstrap_sealed = meta.get("bootstrap_sealed", "0") == "1"
+        last_observed_now_ns = int(meta.get("last_observed_now_ns", "0"))
 
         records: Dict[int, EvidenceRecord] = {}
         latest_source_ts: Dict[int, int] = {}
@@ -346,6 +354,7 @@ class SQLiteStateStore:
             "seq": seq,
             "last_ledger_hash": last_ledger_hash,
             "bootstrap_sealed": bootstrap_sealed,
+            "last_observed_now_ns": last_observed_now_ns,
             "records": records,
             "latest_source_ts": latest_source_ts,
             "held": held,

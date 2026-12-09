@@ -341,25 +341,25 @@ def test_dwell_flicker_reset_stale_approval_and_ed25519_signatures():
     )
     assert st.eligible_since_ns[0] == 36 * SEC
 
-    # 1) Using the pre-flicker approval at t=70s is rejected because issued_at (20s) < eligible_since (36s)!
-    with pytest.raises(StaleApprovalError, match="predates latest eligibility recovery"):
-        eng.explicit_restore(st, pre_flicker_tok, now_ns=70 * SEC)
-
-    # 2) Wrong cryptographic signature is rejected!
-    bad_sig_tok = make_signed_approval("app_badsig", 40, 120, key=wrong_priv)
-    with pytest.raises(StaleApprovalError, match="Invalid Ed25519 signature"):
-        eng.explicit_restore(st, bad_sig_tok, now_ns=70 * SEC)
-
-    # 3) Mismatched scope is rejected!
-    wrong_scope = ArtifactScope("core-svc", "staging", "sha_abc", "sha256:999")
-    bad_scope_tok = make_signed_approval("app_badscope", 40, 120, target=wrong_scope)
-    with pytest.raises(ScopeMismatchError):
-        eng.explicit_restore(st, bad_scope_tok, now_ns=70 * SEC)
-
-    # 4) Fresh post-flicker approval attempted at t=50s (only 14s since t=36s < 30s dwell) grants NOTHING!
+    # 1) Fresh post-flicker approval attempted early at t=50s (only 14s since t=36s < 30s dwell) grants NOTHING!
     early_tok = make_signed_approval("app_early", 40, 120)
     rec_early = eng.explicit_restore(st, early_tok, now_ns=50 * SEC)
     assert rec_early.granted_capabilities == () and st.held == set()
+
+    # 2) Using the pre-flicker approval at t=66s is rejected because issued_at (20s) < eligible_since (36s)!
+    with pytest.raises(StaleApprovalError, match="predates latest eligibility recovery"):
+        eng.explicit_restore(st, pre_flicker_tok, now_ns=66 * SEC)
+
+    # 3) Wrong cryptographic signature is rejected!
+    bad_sig_tok = make_signed_approval("app_badsig", 40, 120, key=wrong_priv)
+    with pytest.raises(StaleApprovalError, match="Invalid Ed25519 signature"):
+        eng.explicit_restore(st, bad_sig_tok, now_ns=66 * SEC)
+
+    # 4) Mismatched scope is rejected!
+    wrong_scope = ArtifactScope("core-svc", "staging", "sha_abc", "sha256:999")
+    bad_scope_tok = make_signed_approval("app_badscope", 40, 120, target=wrong_scope)
+    with pytest.raises(ScopeMismatchError):
+        eng.explicit_restore(st, bad_scope_tok, now_ns=66 * SEC)
 
     # 5) Fresh post-flicker approval at t=66s (30s uninterrupted dwell since t=36s) GRANTS deploy!
     valid_tok = make_signed_approval("app_valid", 60, 120)
@@ -435,13 +435,18 @@ def test_duplicate_idempotency_out_of_order_rejection_and_sqlite_crash_recovery(
     # Duplicate event ID from before crash is still remembered
     assert eng2.ingest_evidence(st2, [], now_ns=61 * SEC, event_id="ev_rec_30").duplicate_ignored
 
-    # Explicit restore for capability 1 succeeds immediately at t=60s since 60s - 30s >= 20s dwell
+    # Explicit restore for capability 1 succeeds at t=62s since 62s - 30s >= 20s dwell
     tok = RestorationApproval("app_restart_1", "ops", frozenset({1}), GLOBAL_WILDCARD_SCOPE, 35 * SEC, 90 * SEC)
-    rec_rest = eng2.explicit_restore(st2, tok, now_ns=60 * SEC)
+    rec_rest = eng2.explicit_restore(st2, tok, now_ns=62 * SEC)
     assert rec_rest.granted_capabilities == (1,) and st2.held == {1}
 
     ledger = store2.fetch_audit_ledger()
-    assert len(ledger) == 3
+    assert [e["transition_type"] for e in ledger] == [
+        "invalidate_evidence",
+        "ingest_evidence",
+        "ttl_expiry",
+        "explicit_restore",
+    ]
     store2.close()
 
 

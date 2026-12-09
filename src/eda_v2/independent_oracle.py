@@ -63,14 +63,24 @@ class IndependentSpecificationOracle:
         self.held: Set[int] = set()
         self.eligible_since_ns: List[Optional[int]] = [None] * len(self.capabilities)
         self.bootstrap_sealed: bool = False
+        self.last_observed_now_ns: int = 0
+        self.max_future_skew_ns: int = int(policy_spec.get("max_future_skew_ns", 0))
         self.processed_events: Set[str] = set()
         self.consumed_approvals: Set[str] = set()
+
+    def _check_monotonic_time(self, now_ns: int) -> None:
+        if now_ns < self.last_observed_now_ns:
+            raise ValueError(
+                f"Non-monotonic time in oracle: {now_ns} < {self.last_observed_now_ns}"
+            )
 
     def _active_evidence_set_for_scope(
         self, now_ns: int, target_scope: Dict[str, str]
     ) -> Set[int]:
         active: Set[int] = set()
         for eid, rec in list(self.records.items()):
+            if int(rec["issued_at_ns"]) > now_ns + self.max_future_skew_ns:
+                continue
             exp = rec.get("expires_at_ns")
             if exp is not None and now_ns >= exp:
                 continue
@@ -80,6 +90,7 @@ class IndependentSpecificationOracle:
 
     def _advance_time_and_reap(self, now_ns: int) -> None:
         """Process all passive TTL expirations <= now_ns in strict ascending chronological order."""
+        self._check_monotonic_time(now_ns)
         exp_instants = sorted(
             {
                 int(rec["expires_at_ns"])
@@ -101,6 +112,7 @@ class IndependentSpecificationOracle:
             if had_active:
                 self.bootstrap_sealed = True
                 self._recompute_non_widening(t_exp)
+        self.last_observed_now_ns = max(self.last_observed_now_ns, int(now_ns))
 
     def _eval_obligation(self, q_idx: int, active: Set[int]) -> bool:
         ob = self.obligations[q_idx]
@@ -135,8 +147,11 @@ class IndependentSpecificationOracle:
         self.target_scope = dict(target_scope)
         self.records.clear()
         self.latest_source_ts.clear()
+        self.last_observed_now_ns = int(now_ns)
         for raw_r in initial_records:
             r = canonical_record_dict(raw_r, now_ns)
+            if r["issued_at_ns"] > now_ns + self.max_future_skew_ns:
+                raise ValueError("Future-issued evidence in oracle")
             eid = r["evidence_id"]
             exp = r["expires_at_ns"]
             if exp is not None and now_ns >= exp:
@@ -246,6 +261,8 @@ class IndependentSpecificationOracle:
         staged_ts: Dict[int, int] = {}
         staged_rec: Dict[int, Optional[Dict[str, Any]]] = {}
         for r in normalized:
+            if r["issued_at_ns"] > now_ns + self.max_future_skew_ns:
+                raise ValueError("Future-issued evidence in oracle")
             eid = r["evidence_id"]
             src_ts = r["source_ts_ns"]
             if eid in staged_ts:

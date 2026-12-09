@@ -8,14 +8,14 @@ on:
       scenario_label:
         description: "Control-plane verification label"
         required: false
-        default: "spe-r6.1-hardened-lifecycle"
+        default: "spe-r6.2-hardened-lifecycle"
 
 permissions:
   contents: read
 
 jobs:
   build-test-and-attest:
-    name: "1. Build Release Bundles & 16-Suite Red-Team Conformance"
+    name: "1. Build Release Bundles & 20-Suite Red-Team Conformance"
     runs-on: ubuntu-latest
     outputs:
       commit_sha: ${{ github.sha }}
@@ -39,7 +39,7 @@ jobs:
           .venv/bin/pip install -r requirements.txt
           .venv/bin/python scripts/ensure_opa.py
 
-      - name: Execute 16-suite adversarial fault-injection, B01-B05 regression & OPA tests
+      - name: Execute 20-suite adversarial fault-injection, B01-B08 regression & OPA tests
         run: .venv/bin/pytest -v --require-opa
 
       - name: Package deterministic candidate & LKG rollback release bundles

@@ -924,19 +924,19 @@ def run_exp6_conformance_and_fault_injection() -> dict:
                 eng_r.invalidate_evidence(base_st, rem, now_ns=t_base + 28 * SEC, source_ts_ns=t_base + 28 * SEC)
                 eng_r.ingest_evidence(base_st, rem, now_ns=t_base + 29 * SEC)
 
-                # Pre-flicker token MUST be rejected as stale!
-                try:
-                    eng_r.explicit_restore(base_st, pre_flicker_tok, now_ns=t_base + 70 * SEC)
-                    stale_preflicker_accepted += 1
-                except StaleApprovalError:
-                    pass
-
                 # Fresh token at +45s (only 16s after +29s flicker, though 40s after initial +5s!) MUST grant 0
                 tok_mid = RestorationApproval(
                     f"postflick_early_{ep}", "ops", frozenset(lost), GLOBAL_WILDCARD_SCOPE, t_base + 30 * SEC, t_base + 150 * SEC
                 )
                 r_mid = eng_r.explicit_restore(base_st, tok_mid, now_ns=t_base + 45 * SEC)
                 flicker_bypass_grants += len(r_mid.granted_capabilities)
+
+                # Pre-flicker token MUST be rejected as stale!
+                try:
+                    eng_r.explicit_restore(base_st, pre_flicker_tok, now_ns=t_base + 60 * SEC)
+                    stale_preflicker_accepted += 1
+                except StaleApprovalError:
+                    pass
 
                 # Fresh token at +60s (31s uninterrupted dwell since +29s) MUST succeed
                 tok_ok = RestorationApproval(

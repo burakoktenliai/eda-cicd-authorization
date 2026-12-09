@@ -46,6 +46,14 @@ class BootstrapAlreadySealedError(EngineError):
     """Raised when a single-use genesis bootstrap initialization is attempted after sealing."""
 
 
+class FutureDatedEvidenceError(EngineError, ValueError):
+    """Raised when an evidence record's issued_at_ns exceeds now_ns + max_future_skew_ns."""
+
+
+class NonMonotonicTimeError(EngineError, ValueError):
+    """Raised when an operation attempts to move an EngineState's clock backwards."""
+
+
 @dataclass(frozen=True)
 class ArtifactScope:
     """Parameterized CI/CD target scope binding evidence, obligations, and approvals.
@@ -99,7 +107,14 @@ class EvidenceRecord:
     source_ts_ns: int = 0
     payload_digest: str = ""
 
-    def is_valid_at(self, now_ns: int, target_scope: ArtifactScope) -> bool:
+    def is_valid_at(
+        self,
+        now_ns: int,
+        target_scope: ArtifactScope,
+        max_clock_skew_ns: int = 0,
+    ) -> bool:
+        if self.issued_at_ns > now_ns + max_clock_skew_ns:
+            return False
         if self.expires_at_ns is not None and now_ns >= self.expires_at_ns:
             return False
         return self.scope.covers(target_scope)

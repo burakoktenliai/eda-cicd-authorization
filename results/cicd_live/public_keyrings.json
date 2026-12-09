@@ -1,6 +1,6 @@
 {
   "approver_public_keys": {
-    "release-commander": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALnHO9A12N494EeLTIYqgLTeYI1D4hGGpohdlvjsWJf8=\n-----END PUBLIC KEY-----\n"
+    "release-commander": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAKwNyqu67BgGJOSAxKT7AezI8sLdBzbm2F9YoSty7RDg=\n-----END PUBLIC KEY-----\n"
   },
   "role_bindings": {
     "github-actions-oidc-builder": {
@@ -25,7 +25,7 @@
         "environment": "production",
         "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfvcCO2Ru3dsXQA0AaSnS14K5Anar1S4SA4L/PzUZjv8=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQ0dPlAfPZxRpQlN7a5Vl1gjpnjDTMkF0LmXBtz2Cz6k=\n-----END PUBLIC KEY-----\n"
     },
     "incident-commander": {
       "allow_wildcard_digest": true,
@@ -44,7 +44,7 @@
         "environment": "*",
         "pipeline_id": "*"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0ygk8E8IWIlr4HyZEYsfvYahMQ0hkAYFLBwc4qP4j5o=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAeyetSvyvp84J4HpL8SKA3e9XHVZv8as1rl6ZhrdqV1w=\n-----END PUBLIC KEY-----\n"
     },
     "org-root-ca": {
       "allow_wildcard_digest": true,
@@ -69,7 +69,7 @@
         "environment": "*",
         "pipeline_id": "*"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ8oG8DJT8VL9qrgFEvnZX/bPN0O/ocrPXVT9T1xSBE=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPG8jHtwxubtFWVDTgjGqjfvHa5Czb8VmRkxc8AviYfc=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-alice": {
       "allow_wildcard_digest": false,
@@ -88,7 +88,7 @@
         "environment": "production",
         "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgua2B38vkFCAYx02CmBbVmEjLuvQyIeis7Zk6LEZPY0=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3YXZA/Hr5yvJ9t4N7gbGGB3hLR72lMBRZJLFgcFPP4g=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-bob": {
       "allow_wildcard_digest": false,
@@ -107,7 +107,7 @@
         "environment": "production",
         "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAURivxZCp2YIvCGRA7PRiM8AnrExoE0l9jsf5TPpCUtk=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAVfA9guKAZGC0j0bC3sCzypt84boUTwPuZwSLUGZR7CU=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-carol": {
       "allow_wildcard_digest": false,
@@ -126,7 +126,7 @@
         "environment": "production",
         "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAG+4E5qDgzHt85ku7CwvNj8VrgS64VCw8NOTbwh+Gudo=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEACTbkA7LE1/mjISUXN0hQDfGCF9YL8TCKJkJhaS3doOQ=\n-----END PUBLIC KEY-----\n"
     },
     "trivy-security-scanner": {
       "allow_wildcard_digest": false,
@@ -148,7 +148,7 @@
         "environment": "production",
         "pipeline_id": "local/SPE_5198708_R6_Revision:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA34Ro0sl56IFmv+ec8HVV4eLgj7+U4f4iU4mfy4ygNR0=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAU63NIwbECLVzqP2NKzuf7lybAaCSVyOSDiFhQ7UEKuc=\n-----END PUBLIC KEY-----\n"
     }
   }
 }

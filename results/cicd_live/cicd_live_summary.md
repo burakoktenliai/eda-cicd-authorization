@@ -1,8 +1,8 @@
 ## EDA v2 (R6.1 Hardened) + OPA v1.0.0 Controlled CI/CD Integration Summary
 - **Repository:** `local/SPE_5198708_R6_Revision` | **Run ID:** `local` | **Commit:** `local_dev_commit_20261209`
-- **Upstream Artifact Continuity:** `True` (`orders_service_local_dev_co.tar.gz`, `sha256:aceba41bcd62cd279b5dd721ca318f7ae9f081bac4cfcff0e1d7532bbba83f3c`)
+- **Upstream Artifact Continuity:** `False` (`orders_service_local_dev_co.tar.gz`, `sha256:b46c42986e214b083df591644d3d606c373f0e5d6d63cf8b0a384170a9ca392f`)
 - **Rollback Baseline Bundle:** `orders_service_v1_lkg_baseline.tar.gz` (`sha256:1fe0eef77be48dbd557816290ffbf19ff8b567f76f51e67f1c6d3c7e2b92d2a8`)
-- **Audit Ledger Entries:** `17` | **Final Chain Tip:** `09ddbd74c5dc6af9c3e745ab...`
+- **Audit Ledger Entries:** `17` | **Final Chain Tip:** `cedbf3ca73105c064a3d842c...`
 
 | Stage | Lifecycle Event | Held Capabilities | Deployed Version | Operational Outcome |
 | :---: | :--- | :--- | :---: | :--- |

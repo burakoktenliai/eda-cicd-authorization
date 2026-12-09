@@ -48,6 +48,7 @@ from eda_v2.cicd_gate import (  # noqa: E402
     CICDControlPlaneService,
     CICDGateHTTPServer,
     EVIDENCE_CHANNELS,
+    ManualTestClock,
     PRED_INCIDENT_BLOCKER,
     PRED_REVIEW_APPROVAL,
     PRED_SLSA_PROVENANCE,
@@ -112,6 +113,7 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
         environment="production",
     )
 
+    clock = ManualTestClock(1 * SEC)
     db_path = tmp_path / "b01_gate.sqlite3"
     svc = CICDControlPlaneService(
         db_path=db_path,
@@ -119,6 +121,7 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
         role_bindings=bindings,
         approver_public_keys={"commander": approver_key.public_key()},
         dwell_ns=30 * SEC,
+        clock_fn=clock,
     )
     srv = CICDGateHTTPServer(svc)
     srv.start()
@@ -141,13 +144,13 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
             {
                 "envelope": scan_env,
                 "event_id": "b01_try_flag",
-                "now_ns": 1 * SEC,
                 "grant_initial_if_bootstrap": True,
             },
         )
         assert c_bad == 400 and "forbidden" in r_bad["detail"].lower()
 
         # 2) Ingest all required initial attestations normally -> held remains ONLY observe_telemetry!
+        clock.set_to(2 * SEC)
         boot_items = [
             ("org-ca", org_ca_key, "org_signing_root_ca", wildcard_org, None),
             ("org-ca", org_ca_key, "base_container_image", prod_env, None),
@@ -173,13 +176,14 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
             c_ok, r_ok = _http_post(
                 srv.base_url,
                 "/v1/attestations/ingest",
-                {"envelope": env, "event_id": f"b01_ing_{idx}", "now_ns": 2 * SEC},
+                {"envelope": env, "event_id": f"b01_ing_{idx}"},
             )
             assert c_ok == 200
             assert r_ok["state"]["held_capabilities"] == ["observe_telemetry"]
             assert r_ok["receipt"]["granted_capabilities"] == []
 
         # 3) Execute one-time signed genesis bootstrap -> grants all 3 new capabilities in audited receipt!
+        clock.set_to(3 * SEC)
         unsigned_boot = RestorationApproval(
             approval_id="b01_boot_app_1",
             approver_id="commander",
@@ -195,7 +199,6 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
             "/v1/bootstrap/initialize",
             {
                 "event_id": "b01_boot_tx",
-                "now_ns": 3 * SEC,
                 "approval": {
                     "approval_id": "b01_boot_app_1",
                     "approver_id": "commander",
@@ -218,15 +221,16 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
 
         # 4) Now reproduce the exact B01 red-team attack sequence:
         #    Revoke security scan -> deploy_production withdrawn -> refresh scan -> attempt bootstrap again!
+        clock.set_to(10 * SEC)
         _http_post(
             srv.base_url,
             "/v1/evidence/revoke",
             {
                 "evidence_ids": [EVIDENCE_CHANNELS["trivy_vuln_scan"]],
                 "event_id": "b01_rev_scan",
-                "now_ns": 10 * SEC,
             },
         )
+        clock.set_to(12 * SEC)
         refresh_env = create_signed_dsse_statement(
             key_id="trivy",
             private_key=sec_key,
@@ -240,12 +244,13 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
         c_ref, r_ref = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": refresh_env, "event_id": "b01_refresh_scan", "now_ns": 12 * SEC},
+            {"envelope": refresh_env, "event_id": "b01_refresh_scan"},
         )
         assert c_ref == 200
         assert "deploy_production" not in r_ref["state"]["held_capabilities"]
 
         # Attempt second /v1/bootstrap/initialize with a fresh signed approval -> 409 BootstrapAlreadySealedError!
+        clock.set_to(13 * SEC)
         unsigned_boot2 = RestorationApproval(
             approval_id="b01_boot_app_2",
             approver_id="commander",
@@ -261,7 +266,6 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
             "/v1/bootstrap/initialize",
             {
                 "event_id": "b01_boot_tx_2",
-                "now_ns": 13 * SEC,
                 "approval": {
                     "approval_id": "b01_boot_app_2",
                     "approver_id": "commander",
@@ -286,6 +290,7 @@ def test_b01_bootstrap_cannot_bypass_restoration_or_reexecute_after_seal(tmp_pat
         role_bindings=bindings,
         approver_public_keys={"commander": approver_key.public_key()},
         dwell_ns=30 * SEC,
+        clock_fn=ManualTestClock(14 * SEC),
     )
     try:
         assert svc_rehydrated.state.bootstrap_sealed is True
@@ -410,13 +415,13 @@ def test_b03_unobserved_expiry_refresh_gap_withdraws_held_and_resets_dwell():
     # Also test unobserved expiry during dwell recovery (not held):
     # Attempting explicit_restore at t=45s (only 15s since t=30s < 30s dwell) MUST grant nothing,
     # and pre-expiry approval signed at t=10s MUST raise StaleApprovalError!
-    stale_app = RestorationApproval("stale_b03", "ops", frozenset({0}), GLOBAL_WILDCARD_SCOPE, 10 * SEC, 90 * SEC)
-    with pytest.raises(StaleApprovalError):
-        eng.explicit_restore(st, stale_app, now_ns=65 * SEC)
-
     early_app = RestorationApproval("early_b03", "ops", frozenset({0}), GLOBAL_WILDCARD_SCOPE, 31 * SEC, 90 * SEC)
     r_early = eng.explicit_restore(st, early_app, now_ns=45 * SEC)
     assert r_early.granted_capabilities == () and st.held == set()
+
+    stale_app = RestorationApproval("stale_b03", "ops", frozenset({0}), GLOBAL_WILDCARD_SCOPE, 10 * SEC, 90 * SEC)
+    with pytest.raises(StaleApprovalError):
+        eng.explicit_restore(st, stale_app, now_ns=65 * SEC)
 
     # Sub-test B: Chronological multi-TTL crossover!
     # Witness 1 = {0} (expires at t=20s); Witness 2 = {1} & NOT {2} (e=1 permanent, blocker 2 expires at t=25s).
@@ -486,11 +491,13 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
         environment="production",
     )
 
+    clock = ManualTestClock(1 * SEC)
     svc = CICDControlPlaneService(
         db_path=tmp_path / "b04.sqlite3",
         target_scope=scope,
         role_bindings=bindings,
         approver_public_keys={"commander": approver_key.public_key()},
+        clock_fn=clock,
     )
     srv = CICDGateHTTPServer(svc)
     srv.start()
@@ -509,11 +516,12 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
         c_ok, _ = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": alice_legit, "event_id": "b04_alice_ok", "now_ns": 1 * SEC},
+            {"envelope": alice_legit, "event_id": "b04_alice_ok"},
         )
         assert c_ok == 200
 
         # 2) Reviewer Alice tries to sign Reviewer Bob's channel to satisfy 2-of-3 quorum alone -> 403!
+        clock.set_to(2 * SEC)
         alice_forges_bob = create_signed_dsse_statement(
             key_id="rev-alice",
             private_key=alice_key,
@@ -526,7 +534,7 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
         c_bob, r_bob = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": alice_forges_bob, "event_id": "b04_forge_bob", "now_ns": 2 * SEC},
+            {"envelope": alice_forges_bob, "event_id": "b04_forge_bob"},
         )
         assert c_bob == 403 and r_bob["error"] == "AttestationRoleAuthorizationError"
 
@@ -543,11 +551,12 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
         c_map, r_map = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": alice_spoof_map, "event_id": "b04_spoof_map", "now_ns": 2 * SEC},
+            {"envelope": alice_spoof_map, "event_id": "b04_spoof_map"},
         )
         assert c_map == 403 and r_map["error"] == "AttestationRoleAuthorizationError"
 
         # 4) Reviewer Alice tries to forge SLSA build provenance, Trivy scan, and org freeze -> all 403!
+        clock.set_to(3 * SEC)
         for ch, pred, sc in [
             ("slsa_build_provenance", PRED_SLSA_PROVENANCE, scope),
             ("trivy_vuln_scan", PRED_VULN_SCAN, scope),
@@ -565,11 +574,12 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
             code, body = _http_post(
                 srv.base_url,
                 "/v1/attestations/ingest",
-                {"envelope": forged, "event_id": f"b04_forge_{ch}", "now_ns": 3 * SEC},
+                {"envelope": forged, "event_id": f"b04_forge_{ch}"},
             )
             assert code == 403 and body["error"] == "AttestationRoleAuthorizationError"
 
         # 5) Reviewer Alice tries to sign a wildcard-digest review approval -> 403!
+        clock.set_to(4 * SEC)
         wildcard_digest_scope = ArtifactScope("orders-svc", "production", "*", "*")
         alice_wildcard = create_signed_dsse_statement(
             key_id="rev-alice",
@@ -583,7 +593,7 @@ def test_b04_signer_role_binding_blocks_cross_role_and_quorum_forgery(tmp_path: 
         c_wc, r_wc = _http_post(
             srv.base_url,
             "/v1/attestations/ingest",
-            {"envelope": alice_wildcard, "event_id": "b04_wildcard", "now_ns": 4 * SEC},
+            {"envelope": alice_wildcard, "event_id": "b04_wildcard"},
         )
         assert c_wc == 403 and r_wc["error"] == "AttestationRoleAuthorizationError"
 
