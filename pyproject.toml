@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eda-v2"
+version = "2.0.0"
+description = "Incremental Evidence-Dependent Authorization for Software Delivery Pipelines (SPE R6)"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Burak Oktenli, MBA", email = "bo236@georgetown.edu" }
+]
+keywords = [
+  "software delivery pipelines",
+  "incremental authorization",
+  "selective revocation",
+  "CI/CD security",
+  "Open Policy Agent",
+  "software supply chain"
+]
+dependencies = [
+  "cryptography>=42.0.0",
+  "numpy>=1.26.0",
+  "matplotlib>=3.8.0"
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+# Canonical Author Identity & Affiliation Metadata
+[tool.author_metadata]
+author = "Burak Oktenli, MBA"
+program = "Master of Professional Studies in Applied Intelligence (in progress)"
+school = "School of Continuing Studies"
+institution = "Georgetown University"
+location = "Washington, DC, United States of America"
+orcid = "0009-0001-8573-1667"
+email = "bo236@georgetown.edu"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

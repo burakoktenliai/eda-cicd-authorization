@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+bin/
+r5_baseline/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+dist/
+dist_ci/
+dist_verified/
+.DS_Store

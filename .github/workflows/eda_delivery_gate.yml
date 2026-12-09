@@ -1,0 +1,142 @@
+name: EDA v2 + OPA v1.0 Supply-Chain Authorization Gate
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      scenario_label:
+        description: "Control-plane verification label"
+        required: false
+        default: "spe-r6-full-lifecycle"
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-and-attest:
+    name: "1. Build Release Artifact & Conformance Suite"
+    runs-on: ubuntu-latest
+    outputs:
+      commit_sha: ${{ github.sha }}
+      artifact_sha256: ${{ steps.pkg.outputs.sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download official CNCF Open Policy Agent v1.0.0 (linux/amd64)
+        run: |
+          mkdir -p bin
+          curl -fsSL -L -o bin/opa https://openpolicyagent.org/downloads/v1.0.0/opa_linux_amd64_static
+          chmod +x bin/opa
+          ./bin/opa version
+
+      - name: Install dependencies in isolated virtual environment
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install pytest cryptography numpy matplotlib
+
+      - name: Execute 10-suite adversarial fault-injection & OPA cross-validation tests
+        run: .venv/bin/pytest -v
+
+      - name: Package deterministic release artifact & record SHA-256 digest
+        id: pkg
+        run: |
+          mkdir -p dist_ci
+          tar -czf dist_ci/orders_service_${GITHUB_SHA::12}.tar.gz -C src eda_v2
+          DIGEST="sha256:$(sha256sum dist_ci/orders_service_${GITHUB_SHA::12}.tar.gz | awk '{print $1}')"
+          echo "Built artifact digest: $DIGEST"
+          echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Upload built release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ github.run_id }}
+          path: dist_ci/
+
+  control-plane-gate-verification:
+    name: "2. Live EDA v2 + OPA Sidecar Deployment Gate"
+    needs: build-test-and-attest
+    runs-on: ubuntu-latest
+    outputs:
+      rollback_preserved: ${{ steps.gate.outputs.rollback_preserved }}
+      prod_blocked_during_freeze: ${{ steps.gate.outputs.prod_blocked_during_freeze }}
+      final_ledger_sha256: ${{ steps.gate.outputs.final_ledger_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download release artifact & verify upstream SHA-256 provenance binding
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle-${{ github.run_id }}
+          path: dist_verified/
+
+      - name: Verify upstream SHA-256 digest before starting control plane
+        run: |
+          ACTUAL="sha256:$(sha256sum dist_verified/orders_service_${GITHUB_SHA::12}.tar.gz | awk '{print $1}')"
+          EXPECTED="${{ needs.build-test-and-attest.outputs.artifact_sha256 }}"
+          echo "Expected: $EXPECTED | Actual: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
+
+      - name: Install runtime & OPA v1.0.0 sidecar
+        run: |
+          mkdir -p bin
+          curl -fsSL -L -o bin/opa https://openpolicyagent.org/downloads/v1.0.0/opa_linux_amd64_static
+          chmod +x bin/opa
+          python -m venv .venv
+          .venv/bin/pip install cryptography numpy
+
+      - name: Run 9-stage live HTTP Deployment Gate, DSSE, TTL, Flicker & Freeze trace
+        id: gate
+        run: |
+          .venv/bin/python cicd/run_live_cicd_experiment.py cicd_evidence bin/opa
+          .venv/bin/python - <<'PY'
+          import json, os
+          rep = json.loads(open("cicd_evidence/cicd_live_run_report.json").read())
+          s8 = next(s for s in rep["stages"] if s["stage"] == 8)
+          rb_ok = "emergency_rollback" in s8["held"]
+          prod_blocked = "deploy_production" not in s8["held"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"rollback_preserved={'true' if rb_ok else 'false'}\n")
+              f.write(f"prod_blocked_during_freeze={'true' if prod_blocked else 'false'}\n")
+              f.write(f"final_ledger_sha256={rep['final_ledger_sha256']}\n")
+          PY
+
+      - name: Upload SQLite WAL state store & SHA-256 hash-chained audit ledger
+        uses: actions/upload-artifact@v4
+        with:
+          name: eda-control-plane-ledger-${{ github.run_id }}
+          path: cicd_evidence/
+
+  protective-rollback-gate-enforced:
+    name: "3a. Authorized Emergency Rollback (Preserved Under Freeze)"
+    needs: [build-test-and-attest, control-plane-gate-verification]
+    if: needs.control-plane-gate-verification.outputs.rollback_preserved == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Execute authorized protective rollback action
+        run: |
+          echo "Authorized by EDA v2 Ledger Tip: ${{ needs.control-plane-gate-verification.outputs.final_ledger_sha256 }}"
+          echo "Protective capability emergency_rollback remained HELD and EXECUTABLE during active deployment freeze."
+
+  production-deploy-blocked-under-freeze:
+    name: "3b. Fail-Closed Production Deployment Gate Verification"
+    needs: [build-test-and-attest, control-plane-gate-verification]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm production deployment was fail-closed under freeze/quorum loss
+        run: |
+          test "${{ needs.control-plane-gate-verification.outputs.prod_blocked_during_freeze }}" = "true"
+          echo "Verified fail-closed denial of deploy_production while preserving unrelated protective capabilities."

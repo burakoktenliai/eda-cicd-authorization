@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "Incremental Evidence-Dependent Authorization for Software Delivery Pipelines: Reference Engine v2, Comparative Baselines, and Reproducibility Artifact"
+message: "If you use this software or benchmark suite, please cite the accompanying Software: Practice and Experience study and Zenodo artifact."
+type: software
+version: "2.0.0"
+date-released: "2026-12-09"
+license: MIT
+authors:
+  - given-names: "Burak"
+    family-names: "Oktenli"
+    name-suffix: "MBA"
+    email: "bo236@georgetown.edu"
+    orcid: "https://orcid.org/0009-0001-8573-1667"
+    affiliation: "Master of Professional Studies in Applied Intelligence (in progress), School of Continuing Studies, Georgetown University, Washington, DC, United States of America"
+keywords:
+  - software delivery pipelines
+  - incremental authorization
+  - selective revocation
+  - CI/CD security
+  - Open Policy Agent
+  - software supply chain
+  - incremental view maintenance
