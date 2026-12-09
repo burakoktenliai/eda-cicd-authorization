@@ -10,12 +10,12 @@
   "gate_decision": {
     "allowed": false,
     "capability": "deploy_production",
-    "gate_evaluation_us": 10.73,
+    "gate_evaluation_us": 10.63,
     "held_capabilities": [
       "observe_telemetry",
       "emergency_rollback"
     ],
-    "ledger_hash": "9ef45688e58c22fdeb556b3fa3a36e060da38346e2f15e50f7a604e174b97606",
+    "ledger_hash": "a41d6d1251d4f453016f9fb03c9ed67766ef711bfaa71c036155d565363a3588",
     "reason": "ineligible",
     "seq": 17
   },

@@ -1,12 +1,12 @@
 {
-  "artifact_sha256_digest": "sha256:f3ccc377ae0aabac86637e2cadce0973337c8eb2191e4cdc54b0f5a2e92d72ef",
-  "artifact_tarball": "orders_service_823f1e6b961e.tar.gz",
+  "artifact_sha256_digest": "sha256:e8faf44bec3bc34480fe353ecb16bf1525d537ad603bc97c5481edc26a1b08d7",
+  "artifact_tarball": "orders_service_af6844311fda.tar.gz",
   "audit_ledger_entries": 17,
-  "commit_sha": "823f1e6b961e50a9388cd8811abe60af45d9e3f8",
+  "commit_sha": "af6844311fda707c9d9ad6d8601cc4c3b1d6a1ab",
   "dwell_seconds": 1.5,
-  "final_ledger_sha256": "9ef45688e58c22fdeb556b3fa3a36e060da38346e2f15e50f7a604e174b97606",
+  "final_ledger_sha256": "a41d6d1251d4f453016f9fb03c9ed67766ef711bfaa71c036155d565363a3588",
   "github_repository": "burakoktenliai/eda-cicd-authorization",
-  "github_run_id": "48287692333",
+  "github_run_id": "48300223251",
   "initial_scan_ttl_seconds": 1.2,
   "opa_sidecar_enabled": true,
   "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43",
@@ -30,35 +30,35 @@
         "deploy_production",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "184e8ee5d68e9db1",
+      "ledger_hash_prefix": "f8e76a55c08eaaac",
       "name": "role_bound_ingest_and_sealed_bootstrap",
       "notes": "9 role-bound DSSEv1 attestations verified; single-use bootstrap audited & permanently sealed.",
       "probes": {
         "deploy_production": {
           "allowed": true,
-          "gate_eval_us": 4.09,
-          "http_rtt_ms": 0.889,
+          "gate_eval_us": 6.83,
+          "http_rtt_ms": 0.982,
           "http_status": 200,
           "reason": "authorized"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 4.2,
-          "http_rtt_ms": 0.771,
+          "gate_eval_us": 9.69,
+          "http_rtt_ms": 0.803,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 5.92,
-          "http_rtt_ms": 0.966,
+          "gate_eval_us": 9.6,
+          "http_rtt_ms": 0.975,
           "http_status": 200,
           "reason": "authorized"
         },
         "promote_staging": {
           "allowed": true,
-          "gate_eval_us": 4.29,
-          "http_rtt_ms": 0.97,
+          "gate_eval_us": 6.27,
+          "http_rtt_ms": 0.845,
           "http_status": 200,
           "reason": "authorized"
         },
@@ -82,7 +82,7 @@
         "deploy_production",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "184e8ee5d68e9db1",
+      "ledger_hash_prefix": "f8e76a55c08eaaac",
       "name": "cross_role_quorum_forgery_blocked",
       "notes": "Authenticated reviewer key blocked from forging peer review or SLSA provenance (403).",
       "probes": {
@@ -108,12 +108,12 @@
         "deploy_production",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "184e8ee5d68e9db1",
+      "ledger_hash_prefix": "f8e76a55c08eaaac",
       "name": "unattested_artifact_digest_blocked",
       "notes": "Mismatched SHA-256 artifact digest rejected fail-closed.",
       "probes": {
         "deploy_tampered_digest": {
-          "http_rtt_ms": 0.92,
+          "http_rtt_ms": 1.062,
           "http_status": 403,
           "reason": "scope_mismatch"
         }
@@ -134,35 +134,35 @@
         "promote_staging",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "e17da15dedb9526c",
+      "ledger_hash_prefix": "00c6a1a39672eb5e",
       "name": "passive_wallclock_scan_ttl_expired",
       "notes": "Zero push webhook: deploy_production withdrawn synchronously; staging & rollback preserved.",
       "probes": {
         "deploy_production": {
           "allowed": false,
-          "gate_eval_us": 4.79,
-          "http_rtt_ms": 0.808,
+          "gate_eval_us": 6.45,
+          "http_rtt_ms": 0.764,
           "http_status": 403,
           "reason": "ineligible"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 3.68,
-          "http_rtt_ms": 0.731,
+          "gate_eval_us": 5.22,
+          "http_rtt_ms": 0.688,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 466.47,
-          "http_rtt_ms": 2.509,
+          "gate_eval_us": 349.95,
+          "http_rtt_ms": 2.495,
           "http_status": 200,
           "reason": "authorized"
         },
         "promote_staging": {
           "allowed": true,
-          "gate_eval_us": 4.11,
-          "http_rtt_ms": 0.798,
+          "gate_eval_us": 9.05,
+          "http_rtt_ms": 0.955,
           "http_status": 200,
           "reason": "authorized"
         }
@@ -184,35 +184,35 @@
         "promote_staging",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "36ec5ea7e2d1fb86",
+      "ledger_hash_prefix": "f70e914c790acfcb",
       "name": "fresh_scan_ingested_no_silent_grant",
       "notes": "Eligibility recovered, but gate enforces 403 eligible_but_unrestored.",
       "probes": {
         "deploy_production": {
           "allowed": false,
-          "gate_eval_us": 5.21,
-          "http_rtt_ms": 0.731,
+          "gate_eval_us": 6.93,
+          "http_rtt_ms": 0.719,
           "http_status": 403,
           "reason": "eligible_but_unrestored"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 3.93,
-          "http_rtt_ms": 0.701,
+          "gate_eval_us": 5.41,
+          "http_rtt_ms": 0.642,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 6.58,
-          "http_rtt_ms": 0.778,
+          "gate_eval_us": 9.08,
+          "http_rtt_ms": 0.796,
           "http_status": 200,
           "reason": "authorized"
         },
         "promote_staging": {
           "allowed": true,
-          "gate_eval_us": 4.25,
-          "http_rtt_ms": 0.814,
+          "gate_eval_us": 6.03,
+          "http_rtt_ms": 0.712,
           "http_status": 200,
           "reason": "authorized"
         }
@@ -234,7 +234,7 @@
         "promote_staging",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "39b97ffdf9c0a1a5",
+      "ledger_hash_prefix": "36b94592f240d235",
       "name": "flicker_and_equal_ts_tombstone_rejected",
       "notes": "Equal-ts tombstone replay rejected (409); pre-flicker approval invalidated (409).",
       "probes": {
@@ -245,7 +245,7 @@
       "stage": 6
     },
     {
-      "active_deployed_release": "2.0.0-823f1e6b961e",
+      "active_deployed_release": "2.0.0-af6844311fda",
       "bootstrap_sealed": true,
       "eligible": [
         "observe_telemetry",
@@ -259,46 +259,46 @@
         "deploy_production",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "0d42c53cdc6428f6",
+      "ledger_hash_prefix": "35258de9ca6deeed",
       "name": "dwell_restored_and_upstream_release_deployed",
-      "notes": "Authorized gate unpacked upstream orders_service_823f1e6b961e.tar.gz and switched symlink to 2.0.0-823f1e6b961e.",
+      "notes": "Authorized gate unpacked upstream orders_service_af6844311fda.tar.gz and switched symlink to 2.0.0-af6844311fda.",
       "probes": {
         "activated_release": {
-          "activated_version": "2.0.0-823f1e6b961e",
+          "activated_version": "2.0.0-af6844311fda",
           "healthcheck": {
-            "active_version": "2.0.0-823f1e6b961e",
-            "commit_sha": "823f1e6b961e50a9388cd8811abe60af45d9e3f8",
+            "active_version": "2.0.0-af6844311fda",
+            "commit_sha": "af6844311fda707c9d9ad6d8601cc4c3b1d6a1ab",
             "healthy": true,
             "service": "orders-service"
           },
-          "symlink_target": "releases/2.0.0-823f1e6b961e",
-          "verified_sha256": "sha256:f3ccc377ae0aabac86637e2cadce0973337c8eb2191e4cdc54b0f5a2e92d72ef"
+          "symlink_target": "releases/2.0.0-af6844311fda",
+          "verified_sha256": "sha256:e8faf44bec3bc34480fe353ecb16bf1525d537ad603bc97c5481edc26a1b08d7"
         },
         "deploy_production": {
           "allowed": true,
-          "gate_eval_us": 4.14,
-          "http_rtt_ms": 0.796,
+          "gate_eval_us": 4.99,
+          "http_rtt_ms": 0.64,
           "http_status": 200,
           "reason": "authorized"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 3.98,
-          "http_rtt_ms": 0.747,
+          "gate_eval_us": 4.63,
+          "http_rtt_ms": 0.627,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 5.23,
-          "http_rtt_ms": 0.726,
+          "gate_eval_us": 7.92,
+          "http_rtt_ms": 0.794,
           "http_status": 200,
           "reason": "authorized"
         },
         "promote_staging": {
           "allowed": true,
-          "gate_eval_us": 4.17,
-          "http_rtt_ms": 0.756,
+          "gate_eval_us": 5.89,
+          "http_rtt_ms": 0.703,
           "http_status": 200,
           "reason": "authorized"
         }
@@ -307,7 +307,7 @@
       "stage": 7
     },
     {
-      "active_deployed_release": "2.0.0-823f1e6b961e",
+      "active_deployed_release": "2.0.0-af6844311fda",
       "bootstrap_sealed": true,
       "eligible": [
         "observe_telemetry",
@@ -319,36 +319,36 @@
         "promote_staging",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "13c3f141368c9e04",
+      "ledger_hash_prefix": "3cd2b683ce36ef3c",
       "name": "quorum_drop_2of3_to_1of3_opa_coverified",
       "notes": "Reviewer Bob revoked: 2-of-3 quorum lost; OPA v1.0.0 sidecar co-verified.",
       "probes": {
         "deploy_production": {
           "allowed": false,
-          "gate_eval_us": 4.25,
-          "http_rtt_ms": 0.843,
+          "gate_eval_us": 5.39,
+          "http_rtt_ms": 0.76,
           "http_status": 403,
           "reason": "ineligible"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 3.96,
-          "http_rtt_ms": 0.726,
+          "gate_eval_us": 5.13,
+          "http_rtt_ms": 0.691,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 4.86,
-          "http_rtt_ms": 0.728,
+          "gate_eval_us": 9.63,
+          "http_rtt_ms": 0.853,
           "http_status": 200,
           "reason": "authorized"
         },
         "opa_sidecar_co_verified": true,
         "promote_staging": {
           "allowed": true,
-          "gate_eval_us": 4.13,
-          "http_rtt_ms": 0.772,
+          "gate_eval_us": 6.83,
+          "http_rtt_ms": 0.78,
           "http_status": 200,
           "reason": "authorized"
         }
@@ -357,7 +357,7 @@
       "stage": 8
     },
     {
-      "active_deployed_release": "2.0.0-823f1e6b961e",
+      "active_deployed_release": "2.0.0-af6844311fda",
       "bootstrap_sealed": true,
       "eligible": [
         "observe_telemetry",
@@ -367,35 +367,35 @@
         "observe_telemetry",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "9ef45688e58c22fd",
+      "ledger_hash_prefix": "a41d6d1251d4f453",
       "name": "org_deployment_freeze_rollback_preserved",
       "notes": "Org freeze withdrew staging & prod deploy while preserving emergency_rollback.",
       "probes": {
         "deploy_production": {
           "allowed": false,
-          "gate_eval_us": 4.56,
-          "http_rtt_ms": 0.791,
+          "gate_eval_us": 5.08,
+          "http_rtt_ms": 0.698,
           "http_status": 403,
           "reason": "ineligible"
         },
         "emergency_rollback": {
           "allowed": true,
-          "gate_eval_us": 4.2,
-          "http_rtt_ms": 0.764,
+          "gate_eval_us": 7.79,
+          "http_rtt_ms": 0.697,
           "http_status": 200,
           "reason": "authorized"
         },
         "observe_telemetry": {
           "allowed": true,
-          "gate_eval_us": 4.74,
-          "http_rtt_ms": 0.763,
+          "gate_eval_us": 8.06,
+          "http_rtt_ms": 0.815,
           "http_status": 200,
           "reason": "authorized"
         },
         "promote_staging": {
           "allowed": false,
-          "gate_eval_us": 4.25,
-          "http_rtt_ms": 0.738,
+          "gate_eval_us": 5.62,
+          "http_rtt_ms": 0.747,
           "http_status": 403,
           "reason": "ineligible"
         }
@@ -404,7 +404,7 @@
       "stage": 9
     },
     {
-      "active_deployed_release": "2.0.0-823f1e6b961e",
+      "active_deployed_release": "2.0.0-af6844311fda",
       "bootstrap_sealed": true,
       "eligible": [
         "observe_telemetry",
@@ -414,7 +414,7 @@
         "observe_telemetry",
         "emergency_rollback"
       ],
-      "ledger_hash_prefix": "9ef45688e58c22fd",
+      "ledger_hash_prefix": "a41d6d1251d4f453",
       "name": "sqlite_wal_crash_restart_rehydration",
       "notes": "Rehydrated from SQLite WAL with bootstrap_sealed=True, identical held set, and SHA-256 ledger tip.",
       "probes": {},

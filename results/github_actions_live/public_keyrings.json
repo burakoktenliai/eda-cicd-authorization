@@ -1,6 +1,6 @@
 {
   "approver_public_keys": {
-    "release-commander": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAStj5R3nnUaAt/3pazHix2f18g2/51hB6M0ObzNdiFnY=\n-----END PUBLIC KEY-----\n"
+    "release-commander": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAc7pHYoVR6ZYyztrKmPXKea7vTtZLHKGk8dsMS/jlfuE=\n-----END PUBLIC KEY-----\n"
   },
   "role_bindings": {
     "github-actions-oidc-builder": {
@@ -25,7 +25,7 @@
         "environment": "production",
         "pipeline_id": "burakoktenliai/eda-cicd-authorization:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3tQprKw1whfxVJ2eVa7y1DIblfZIA+ZA6zfhYYVBfCI=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAA+qKR1Qljv0p9J+Xbrl9ySfjDw51bgqM5aaBVVXLGtQ=\n-----END PUBLIC KEY-----\n"
     },
     "incident-commander": {
       "allow_wildcard_digest": true,
@@ -44,7 +44,7 @@
         "environment": "*",
         "pipeline_id": "*"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAU7Cxt9wiNJyrsNZ04uQqqn7S2RA2TMjfFgeWcS1NxDs=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAPUEG0HIcKLHZ2qQ2Y81hRDIFiCDfdm3emwnwmVY3qdM=\n-----END PUBLIC KEY-----\n"
     },
     "org-root-ca": {
       "allow_wildcard_digest": true,
@@ -69,7 +69,7 @@
         "environment": "*",
         "pipeline_id": "*"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAfILX0DulpSxgE6H0tSSaUMq+Hlg0r/D3NTtyCuH3l9Q=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0W2oqRHyL+OcvKDAzcDWBBUn+i/SdIpvMo1hwOoQLJI=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-alice": {
       "allow_wildcard_digest": false,
@@ -88,7 +88,7 @@
         "environment": "production",
         "pipeline_id": "burakoktenliai/eda-cicd-authorization:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqeS+Qn8E1KCCar/airY3cR3hWxX0hl0yWOcdnUML9JI=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAaDALxUa4GMpGH4CcIaHd7gE0vpyQibcxkvIL9Zu4Uqw=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-bob": {
       "allow_wildcard_digest": false,
@@ -107,7 +107,7 @@
         "environment": "production",
         "pipeline_id": "burakoktenliai/eda-cicd-authorization:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA7mucB806LRReQuLwdG3m8brETxq5fkkXA6qMbRlZrQc=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAbVWMto4pXSIadyfWMAhW5xtTzJWm3DRvmY7hCnthe/E=\n-----END PUBLIC KEY-----\n"
     },
     "reviewer-carol": {
       "allow_wildcard_digest": false,
@@ -126,7 +126,7 @@
         "environment": "production",
         "pipeline_id": "burakoktenliai/eda-cicd-authorization:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEACHlwCXWVFzICMoggl5SNL7uoDJKstgXdXkRjjS+Kv5s=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA7qSggRJ7db1SGYZ1NhOQiMeKeJwV4F10auDhFXdix64=\n-----END PUBLIC KEY-----\n"
     },
     "trivy-security-scanner": {
       "allow_wildcard_digest": false,
@@ -148,7 +148,7 @@
         "environment": "production",
         "pipeline_id": "burakoktenliai/eda-cicd-authorization:orders-service"
       },
-      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEATIBMy/fBUBUO6zN7aXi6qCfAkTFs9JYXmm4H/rkEdfI=\n-----END PUBLIC KEY-----\n"
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAUEtJ/y24wBK4+6SCNDzmQxL40cR/Ij+ksbTGk+4b1iQ=\n-----END PUBLIC KEY-----\n"
     }
   }
 }
